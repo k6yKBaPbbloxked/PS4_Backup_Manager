@@ -1,0 +1,87 @@
+name: Build PS4 PKG
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-pkg:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install host dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld make curl tar unzip libicu-dev
+
+      - name: Install .NET runtime for PkgTool.Core
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '6.0.x'
+
+      - name: Download and verify OpenOrbis Toolchain v0.5.4
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/openorbis"
+          curl -fL --retry 3 --retry-delay 2 \
+            "https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/download/v0.5.4/toolchain-llvm-18.tar.gz" \
+            -o "$RUNNER_TEMP/openorbis/toolchain.tar.gz"
+          echo "3c7cd5bb593ca74fa1c13fd59f3938dc0fc07985167f7275063019e63abe4526  $RUNNER_TEMP/openorbis/toolchain.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/openorbis/sdk"
+          tar -xzf "$RUNNER_TEMP/openorbis/toolchain.tar.gz" -C "$RUNNER_TEMP/openorbis/sdk"
+          test -f "$RUNNER_TEMP/openorbis/sdk/link.x"
+          echo "OO_PS4_TOOLCHAIN=$RUNNER_TEMP/openorbis/sdk" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/openorbis/sdk/bin/linux" >> "$GITHUB_PATH"
+
+      - name: Install LibOrbisPkg CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/pkgtool"
+          curl -fL --retry 3 \
+            "https://github.com/maxton/LibOrbisPkg/releases/download/v0.2/PkgTool.Core-linux-x64-0.2.231.zip" \
+            -o "$RUNNER_TEMP/pkgtool/PkgTool.Core.zip"
+          unzip -q "$RUNNER_TEMP/pkgtool/PkgTool.Core.zip" -d "$RUNNER_TEMP/pkgtool"
+          PKG_TOOL="$(find "$RUNNER_TEMP/pkgtool" -type f -name PkgTool.Core -print -quit)"
+          if [ -z "$PKG_TOOL" ]; then
+            echo "PkgTool.Core was not found in the downloaded archive" >&2
+            find "$RUNNER_TEMP/pkgtool" -maxdepth 3 -type f
+            exit 1
+          fi
+          chmod +x "$PKG_TOOL"
+          mkdir -p "$OO_PS4_TOOLCHAIN/bin/linux"
+          cp "$PKG_TOOL" "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core"
+          chmod +x "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core"
+          echo "DOTNET_ROLL_FORWARD=Major" >> "$GITHUB_ENV"
+
+      - name: Verify build tools
+        run: |
+          set -euo pipefail
+          test -x "$OO_PS4_TOOLCHAIN/bin/linux/create-fself"
+          test -x "$OO_PS4_TOOLCHAIN/bin/linux/create-gp4"
+          test -x "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core"
+          test -f "$OO_PS4_TOOLCHAIN/link.x"
+          "$OO_PS4_TOOLCHAIN/bin/linux/create-fself" 2>&1 | head -20 || true
+          "$OO_PS4_TOOLCHAIN/bin/linux/create-gp4" 2>&1 | head -20 || true
+
+      - name: Compile and package
+        run: |
+          set -euo pipefail
+          make clean
+          make -j"$(nproc)" OO_PS4_TOOLCHAIN="$OO_PS4_TOOLCHAIN"
+          test -s PS4_Custom_Backup.pkg
+          sha256sum PS4_Custom_Backup.pkg
+
+      - name: Upload PKG
+        uses: actions/upload-artifact@v4
+        with:
+          name: PS4-Backup-Manager-PKG
+          path: PS4_Custom_Backup.pkg
+          if-no-files-found: error
