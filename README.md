@@ -39,3 +39,8 @@ The CI workflow now pins OpenOrbis v0.5.4 and verifies the published SHA-256 bef
 The Makefile uses the documented `create-fself --eboot` option and `create-gp4 --files` packaging flow. The resulting package is renamed to `PS4_Custom_Backup.pkg` for a stable Actions artifact name.
 
 **Verification status:** this archive has not yet been run through GitHub Actions and has not been installed or tested on a PS4. A successful CI run is still required to confirm that the C sources compile and that the package is accepted by the console. Do not use it to restore important data until tested on a spare/test profile.
+
+
+## CI extraction fix
+
+The OpenOrbis release tarball contains a nested `OpenOrbis/PS4Toolchain` directory. CI now discovers `link.x` recursively and sets `OO_PS4_TOOLCHAIN` to the directory containing it, rather than assuming it is at the extraction root. This addresses the observed Actions failure after the archive checksum passed.

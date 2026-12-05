@@ -36,9 +36,22 @@ jobs:
           echo "3c7cd5bb593ca74fa1c13fd59f3938dc0fc07985167f7275063019e63abe4526  $RUNNER_TEMP/openorbis/toolchain.tar.gz" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/openorbis/sdk"
           tar -xzf "$RUNNER_TEMP/openorbis/toolchain.tar.gz" -C "$RUNNER_TEMP/openorbis/sdk"
-          test -f "$RUNNER_TEMP/openorbis/sdk/link.x"
-          echo "OO_PS4_TOOLCHAIN=$RUNNER_TEMP/openorbis/sdk" >> "$GITHUB_ENV"
-          echo "$RUNNER_TEMP/openorbis/sdk/bin/linux" >> "$GITHUB_PATH"
+          LINKER_SCRIPT="$(find "$RUNNER_TEMP/openorbis/sdk" -type f -name link.x -print -quit)"
+          if [ -z "$LINKER_SCRIPT" ]; then
+            echo "OpenOrbis archive extracted, but link.x was not found." >&2
+            echo "Archive top-level structure:"
+            find "$RUNNER_TEMP/openorbis/sdk" -maxdepth 5 -type f | head -100
+            exit 1
+          fi
+          TOOLCHAIN_ROOT="$(dirname "$LINKER_SCRIPT")"
+          if [ ! -d "$TOOLCHAIN_ROOT/bin/linux" ]; then
+            echo "Found link.x but bin/linux is missing under $TOOLCHAIN_ROOT" >&2
+            find "$TOOLCHAIN_ROOT" -maxdepth 3 -type d
+            exit 1
+          fi
+          echo "OpenOrbis SDK root: $TOOLCHAIN_ROOT"
+          echo "OO_PS4_TOOLCHAIN=$TOOLCHAIN_ROOT" >> "$GITHUB_ENV"
+          echo "$TOOLCHAIN_ROOT/bin/linux" >> "$GITHUB_PATH"
 
       - name: Install LibOrbisPkg CLI
         shell: bash
