@@ -44,3 +44,8 @@ The Makefile uses the documented `create-fself --eboot` option and `create-gp4 -
 ## CI extraction fix
 
 The OpenOrbis release tarball contains a nested `OpenOrbis/PS4Toolchain` directory. CI now discovers `link.x` recursively and sets `OO_PS4_TOOLCHAIN` to the directory containing it, rather than assuming it is at the extraction root. This addresses the observed Actions failure after the archive checksum passed.
+
+
+## Ограничение проверки свободного места
+
+В OpenOrbis v0.5.4 обычное приложение PS4 не получает достоверный объём свободного места через `statfs`; SDK-шный `statvfs` также не даёт надёжных данных. Поэтому сборка не импортирует эти функции: интерфейс показывает `N/A`, а предварительная проверка размера резервной копии отключена. Если накопитель заполнится во время копирования, операция завершится ошибкой записи (`ENOSPC`); проверяйте свободное место на USB и внутреннем накопителе средствами PS4 до запуска.

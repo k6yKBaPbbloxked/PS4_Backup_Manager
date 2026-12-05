@@ -9,7 +9,6 @@
 #include <errno.h>
 #include <time.h>
 #include <sys/stat.h>
-#include <sys/mount.h>
 
 #define COPY_BUF_SIZE (4 * 1024 * 1024) // 4 MB I/O buffer
 
@@ -33,10 +32,17 @@ bool find_usb_mount(char *out_path, size_t max_len) {
     return false;
 }
 
+/*
+ * OpenOrbis v0.5.4 does not provide a usable filesystem-capacity query to a
+ * normal title process: statfs is not declared by its sysroot, and the SDK's
+ * statvfs wrapper does not populate the caller's result structure. Do not
+ * import a kernel-only symbol or report fabricated capacity. Zero means
+ * "unknown"; callers must treat it as unavailable and let writes report
+ * ENOSPC if the target volume fills up.
+ */
 uint64_t get_free_space(const char *mount_path) {
-    struct statfs st;
-    if (statfs(mount_path, &st) != 0) return 0;
-    return (uint64_t)st.f_bavail * (uint64_t)st.f_bsize;
+    (void)mount_path;
+    return 0;
 }
 
 int mkdir_p(const char *path, int mode) {

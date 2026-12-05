@@ -9,6 +9,7 @@
 #define FAT32_SPLIT_CHUNK_SIZE (4240000000ULL)
 
 bool find_usb_mount(char *out_path, size_t max_len);
+/* Returns free bytes, or 0 when the running PS4 title cannot query capacity. */
 uint64_t get_free_space(const char *mount_path);
 int mkdir_p(const char *path, int mode);
 bool path_exists(const char *path);

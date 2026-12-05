@@ -179,9 +179,9 @@ int backup_create(const char *usb_root, const BackupOptions *opts) {
         snprintf(backup_root, sizeof(backup_root), "%s/PS4/EXPORT/BACKUP/%s",
                  usb_root, slot_name);
         if (!path_exists(backup_root)) break;
-        backup_root[0] = '\\0';
+        backup_root[0] = '\0';
     }
-    if (backup_root[0] == '\\0') {
+    if (backup_root[0] == '\0') {
         log_msg("ERR: Cannot allocate a unique backup slot.");
         return -1;
     }
@@ -189,10 +189,13 @@ int backup_create(const char *usb_root, const BackupOptions *opts) {
     uint64_t total_bytes = calculate_backup_total_bytes(opts);
     uint64_t usb_free = get_free_space(usb_root);
 
-    log_msg("Preparing backup slot: %s (Size: %.2f GB, USB Free: %.2f GB)",
+    log_msg("Preparing backup slot: %s (Size: %.2f GB)",
             slot_name,
-            (double)total_bytes / (1024.0 * 1024.0 * 1024.0),
-            (double)usb_free / (1024.0 * 1024.0 * 1024.0));
+            (double)total_bytes / (1024.0 * 1024.0 * 1024.0));
+    if (usb_free == 0) {
+        log_msg("WARN: USB free space cannot be queried from an OpenOrbis title; "
+                "the backup may stop if the drive fills up.");
+    }
 
     if (usb_free > 0 && total_bytes > usb_free) {
         log_msg("ERR: Not enough free space on USB drive!");
@@ -332,6 +335,10 @@ int backup_restore_non_destructive(const char *usb_root, const char *backup_name
 
     uint64_t total_bytes = get_dir_size(backup_root);
     uint64_t hdd_free = get_free_space("/user");
+    if (hdd_free == 0) {
+        log_msg("WARN: PS4 free space cannot be queried from an OpenOrbis title; "
+                "restore may stop if internal storage fills up.");
+    }
 
     if (hdd_free > 0 && total_bytes > hdd_free) {
         log_msg("ERR: Not enough free space on PS4 HDD (/user)!");

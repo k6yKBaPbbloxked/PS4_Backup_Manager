@@ -275,10 +275,8 @@ void ui_render(void) {
 
     char info_line[256];
     snprintf(info_line, sizeof(info_line),
-             "USB: %s (Free: %.2f GB)  |  HDD /user Free: %.2f GB  |  Active Profile: %s (%s)",
+             "USB: %s (Free: N/A)  |  HDD /user Free: N/A  |  Active Profile: %s (%s)",
              g_state.usb_path[0] ? g_state.usb_path : "NOT FOUND",
-             (double)g_state.usb_free_bytes / (1024.0 * 1024.0 * 1024.0),
-             (double)g_state.hdd_free_bytes / (1024.0 * 1024.0 * 1024.0),
              g_state.active_user_name[0] ? g_state.active_user_name : "Unknown",
              g_state.active_user_id[0] ? g_state.active_user_id : "00000000");
     draw_text(fb, 60, 72, info_line, 2, 0xFF90E0EF);
