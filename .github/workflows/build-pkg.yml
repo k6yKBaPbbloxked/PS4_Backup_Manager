@@ -1,0 +1,45 @@
+name: Build PS4 PKG
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-pkg:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld make wget unzip libicu-dev
+
+      - name: Download OpenOrbis PS4 Toolchain
+        run: |
+          mkdir -p "$RUNNER_TEMP/openorbis"
+          cd "$RUNNER_TEMP/openorbis"
+          wget -q https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/download/v0.5.4/OpenOrbis-PS4-Toolchain-v0.5.4.zip
+          unzip -q OpenOrbis-PS4-Toolchain-v0.5.4.zip -d sdk
+          TOOLCHAIN_ROOT="$(find "$RUNNER_TEMP/openorbis/sdk" -name link.x -type f -print -quit | xargs -r dirname)"
+          if [ -z "$TOOLCHAIN_ROOT" ]; then
+            echo "Could not locate OpenOrbis link.x in downloaded SDK" >&2
+            find "$RUNNER_TEMP/openorbis/sdk" -maxdepth 4 -type f | head -100
+            exit 1
+          fi
+          echo "OO_PS4_TOOLCHAIN=$TOOLCHAIN_ROOT" >> "$GITHUB_ENV"
+          echo "Using OpenOrbis toolchain at: $TOOLCHAIN_ROOT"
+
+      - name: Build PKG
+        run: |
+          make clean
+          make -j"$(nproc)"
+          test -s PS4_Custom_Backup.pkg
+
+      - name: Upload PKG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PS4_Custom_Backup-pkg
+          path: PS4_Custom_Backup.pkg
+          if-no-files-found: error
