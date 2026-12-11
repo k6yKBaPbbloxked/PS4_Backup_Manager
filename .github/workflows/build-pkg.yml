@@ -2,44 +2,46 @@ name: Build PS4 PKG
 
 on:
   push:
-    branches: [ main, master ]
+    branches: [main, master]
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   build-pkg:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-
+      - name: Extract unprivileged source distribution
+        run: unzip -q PKG_BACKUP_unprivileged_buildable.zip -d "$RUNNER_TEMP/src"
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang lld make wget unzip libicu-dev
-
-      - name: Download OpenOrbis PS4 Toolchain
+          sudo apt-get install -y clang lld make
+      - name: Download OpenOrbis v0.5.4
         run: |
-          mkdir -p "$RUNNER_TEMP/openorbis"
-          cd "$RUNNER_TEMP/openorbis"
-          wget -q https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/download/v0.5.4/OpenOrbis-PS4-Toolchain-v0.5.4.zip
-          unzip -q OpenOrbis-PS4-Toolchain-v0.5.4.zip -d sdk
-          TOOLCHAIN_ROOT="$(find "$RUNNER_TEMP/openorbis/sdk" -name link.x -type f -print -quit | xargs -r dirname)"
-          if [ -z "$TOOLCHAIN_ROOT" ]; then
-            echo "Could not locate OpenOrbis link.x in downloaded SDK" >&2
-            find "$RUNNER_TEMP/openorbis/sdk" -maxdepth 4 -type f | head -100
-            exit 1
-          fi
-          echo "OO_PS4_TOOLCHAIN=$TOOLCHAIN_ROOT" >> "$GITHUB_ENV"
-          echo "Using OpenOrbis toolchain at: $TOOLCHAIN_ROOT"
-
-      - name: Build PKG
+          mkdir -p "$RUNNER_TEMP/sdk"
+          curl -fSL --retry 3 https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/download/v0.5.4/toolchain-llvm-18.tar.gz -o "$RUNNER_TEMP/sdk.tar.gz"
+          tar -xzf "$RUNNER_TEMP/sdk.tar.gz" -C "$RUNNER_TEMP/sdk"
+          sdk_root="$RUNNER_TEMP/sdk/OpenOrbis/PS4Toolchain"
+          test -f "$sdk_root/link.x"
+          echo "OO_PS4_TOOLCHAIN=$sdk_root" >> "$GITHUB_ENV"
+      - name: Prepare OpenSSL runtime for PkgTool
         run: |
-          make clean
+          cd "$RUNNER_TEMP"
+          curl -fSL --retry 3 https://deb.debian.org/debian/pool/main/o/openssl/libssl1.1_1.1.1w-0+deb11u1_amd64.deb -o libssl.deb
+          echo 'aadf8b4b197335645b230c2839b4517aa444fd2e8f434e5438c48a18857988f7  libssl.deb' | sha256sum --check
+          dpkg-deb -x libssl.deb oo-openssl
+          echo "LD_LIBRARY_PATH=$RUNNER_TEMP/oo-openssl/usr/lib/x86_64-linux-gnu" >> "$GITHUB_ENV"
+      - name: Build and validate unprivileged package
+        run: |
+          cd "$RUNNER_TEMP/src/PKG_BACKUP_unprivileged"
           make -j"$(nproc)"
           test -s PS4_Custom_Backup.pkg
-
-      - name: Upload PKG artifact
-        uses: actions/upload-artifact@v4
+          cp PS4_Custom_Backup.pkg "$GITHUB_WORKSPACE/PS4_Custom_Backup_unprivileged.pkg"
+      - uses: actions/upload-artifact@v4
         with:
-          name: PS4_Custom_Backup-pkg
-          path: PS4_Custom_Backup.pkg
+          name: PS4_Custom_Backup-unprivileged
+          path: PS4_Custom_Backup_unprivileged.pkg
           if-no-files-found: error
