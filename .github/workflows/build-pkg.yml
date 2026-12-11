@@ -45,3 +45,26 @@ jobs:
           name: PS4_Custom_Backup-unprivileged
           path: PS4_Custom_Backup_unprivileged.pkg
           if-no-files-found: error
+
+
+  publish:
+    needs: build-pkg
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: PS4_Custom_Backup-unprivileged
+      - name: Publish verified package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pkg=PS4_Custom_Backup_unprivileged.pkg
+          test -s "$pkg"
+          tag="build-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          gh release create "$tag" "$pkg" --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --prerelease \
+            --title "PS4 Backup Manager - build $GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" \
+            --notes "Экспорт доступных файлов с обычными правами. Восстановление отключено. SHA-256: $(sha256sum "$pkg" | cut -d' ' -f1)"
