@@ -6,7 +6,7 @@
 
 #pragma pack(push, 1)
 typedef struct {
-    uint32_t magic;             // 0x46535000 ("\0PSF")
+    uint32_t magic;
     uint32_t version;
     uint32_t key_table_offset;
     uint32_t data_table_offset;
@@ -15,7 +15,7 @@ typedef struct {
 
 typedef struct {
     uint16_t key_offset;
-    uint16_t format;            // 0x0204 = UTF-8
+    uint16_t format;
     uint32_t data_len;
     uint32_t data_max_len;
     uint32_t data_offset;
@@ -23,6 +23,8 @@ typedef struct {
 #pragma pack(pop)
 
 bool sfo_read_string(const char *sfo_path, const char *key, char *out_val, size_t max_len) {
+    if (!out_val || max_len == 0) return false;
+
     FILE *f = fopen(sfo_path, "rb");
     if (!f) return false;
 
@@ -55,7 +57,9 @@ bool sfo_read_string(const char *sfo_path, const char *key, char *out_val, size_
     }
 
     size_t entries_end = sizeof(SfoHeader) + (size_t)hdr->entry_count * sizeof(SfoEntry);
-    if (entries_end > (size_t)file_size) {
+    if (entries_end > hdr->key_table_offset ||
+        hdr->key_table_offset > hdr->data_table_offset ||
+        hdr->data_table_offset > (size_t)file_size) {
         free(buf);
         return false;
     }
@@ -66,14 +70,13 @@ bool sfo_read_string(const char *sfo_path, const char *key, char *out_val, size_
     for (uint32_t i = 0; i < hdr->entry_count; i++) {
         size_t k_pos = (size_t)hdr->key_table_offset + entries[i].key_offset;
         size_t d_pos = (size_t)hdr->data_table_offset + entries[i].data_offset;
-        if (k_pos >= (size_t)file_size || d_pos >= (size_t)file_size) continue;
+        if (k_pos >= hdr->data_table_offset || d_pos >= (size_t)file_size) continue;
+        if (!memchr(buf + k_pos, '\0', hdr->data_table_offset - k_pos)) continue;
 
         const char *entry_key = (const char *)(buf + k_pos);
         if (strcmp(entry_key, key) == 0 && entries[i].format == 0x0204) {
             size_t copy_len = entries[i].data_len;
-            if (d_pos + copy_len > (size_t)file_size) {
-                copy_len = (size_t)file_size - d_pos;
-            }
+            if (copy_len > (size_t)file_size - d_pos) continue;
             if (copy_len >= max_len) {
                 copy_len = max_len - 1;
             }
