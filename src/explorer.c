@@ -36,23 +36,25 @@ void browse(const char *path) {
     char next[PATH_CAP];
     snprintf(next,sizeof next,"%s",path);
     bool root=!strcmp(next,"/");
-    DIR *d=opendir(next);
+    DIR *d=open_folder(next);
+    int fixed=0;
     if(root){
-        // Keep navigation available even if the top-level listing is incomplete.
-        const char *roots[]={"/data","/user","/mnt"};
-        E.open=true;
-        E.mark=false;
-        E.row=E.count=0;
+        const char *roots[]={"/data","/user","/mnt","/mnt/usb0","/mnt/usb1","/mnt/usb2","/mnt/usb3",
+                             "/mnt/usb4","/mnt/usb5","/mnt/usb6","/mnt/usb7"};
+        E.open=true;E.mark=false;E.row=E.count=0;
         strcpy(E.cwd,"/");
-        for(int i=0;i<3;i++){
+        int user_error=0;
+        for(unsigned i=0;i<sizeof roots/sizeof roots[0];i++){
+            DIR *sub=open_folder(roots[i]);
+            if(!sub){if(i==1)user_error=errno;continue;}
+            closedir(sub);
             Item *item=&E.items[E.count++];
-            strcpy(item->path,roots[i]);
-            item->dir=true;
+            strcpy(item->path,roots[i]);item->dir=true;
         }
-        DIR *user=opendir("/user");
-        if(user){closedir(user);message("Ярлыки   /   X открывает папку");}
-        else {int err=errno;snprintf(E.message,sizeof E.message,"/user недоступен (%d). Выберите доступную папку или телефон MTP",err);}
-        if(!d) return;
+        fixed=E.count;
+        if(user_error) snprintf(E.message,sizeof E.message,"/user  %s (%d)   /   Показаны доступные папки",error_name(user_error),user_error);
+        else message("Чтение каталога /user подтверждено");
+        if(!d)return;
     }
     if(!d){
         int error=errno;
@@ -64,7 +66,8 @@ void browse(const char *path) {
     if (!root) E.count=E.row=0;
     E.mark=false;
     E.open=true;
-    if (!root) message("");
+    if (!root && under(E.cwd,BACKUP_DIR))message("Архив только для чтения. Вправо на файле для отправки MTP");
+    else if (!root) message("Список доступен. L1 / F3  Проверить запись временным файлом");
     int skipped=0, reason=0;
     for(;;){
         errno=0;
@@ -74,7 +77,7 @@ void browse(const char *path) {
         char p[PATH_CAP];
         struct stat st;
         if(!child(p,next,entry->d_name)){ message("Слишком длинные пути пропущены"); continue; }
-        if(excluded(p)) continue;
+        if(excluded(p) && strcmp(p,BACKUP_DIR)) continue;
         if(root && (!strcmp(p,"/data") || !strcmp(p,"/user") || !strcmp(p,"/mnt"))) continue;
         // Directory listing is independent of permission to read file contents.
         bool is_dir = entry->d_type == DT_DIR;
@@ -83,6 +86,12 @@ void browse(const char *path) {
             if(!S_ISDIR(st.st_mode) && !S_ISREG(st.st_mode)) continue;
             is_dir=S_ISDIR(st.st_mode);
         } else if(!is_dir && entry->d_type!=DT_REG) continue;
+        if(root){
+            if(!is_dir)continue;
+            DIR *sub=open_folder(p);
+            if(!sub)continue;
+            closedir(sub);
+        }
         if(E.count==PICK_MAX){ message("Список неполный: показаны первые 2048"); break; }
         Item *item=&E.items[E.count++];
         strcpy(item->path,p);
@@ -93,10 +102,11 @@ void browse(const char *path) {
         snprintf(E.message,sizeof E.message,"Не удалось проверить: %d (код %d)",skipped,reason);
         log_msg("%s: %s",E.message,next);
     }
-    int fixed=root ? 3 : 0;
+
     qsort(E.items+fixed,E.count-fixed,sizeof(Item),compare);
 }
 bool marked(const char *path) {
+    if(under(path,BACKUP_DIR))return false;
     for(int i=0;i<E.picked;i++) if(under(path,E.paths[i])) return true;
     return false;
 }
@@ -108,13 +118,24 @@ static void remove_tree(const char *path) {
     }
 }
 static void add(const char *path){
-    if(marked(path)) return;
+    if(under(path,BACKUP_DIR) || marked(path)) return;
     remove_tree(path);
     if(E.picked==PICK_MAX){ message("Достигнут лимит выбора"); return; }
     strcpy(E.paths[E.picked++],path);
 }
 void browse_key(uint32_t key){
     message("");
+    if(key & ORBIS_PAD_BUTTON_L1){
+        if(under(E.cwd,BACKUP_DIR)){message("Архив только для чтения");return;}
+        if(!under(E.cwd,"/data") && !(under(E.cwd,"/mnt") && !strncmp(E.cwd,"/mnt/usb",8) &&
+            E.cwd[8]>='0' && E.cwd[8]<='7' && (!E.cwd[9] || E.cwd[9]=='/'))){
+            message("Тест записи доступен в /data и на USB");return;
+        }
+        int err=probe_write(E.cwd);
+        if(err)snprintf(E.message,sizeof E.message,"Запись не подтверждена  %s (%d)",error_name(err),err);
+        else message("Чтение списка и запись подтверждены. Тестовый файл удалён");
+        return;
+    }
     if(key & ORBIS_PAD_BUTTON_TRIANGLE){ E.open=false; return; }
     if(key & ORBIS_PAD_BUTTON_CIRCLE){
         if(!strcmp(E.cwd,"/")){ E.open=false; return; }
@@ -141,14 +162,16 @@ void browse_key(uint32_t key){
     }
     if(key & ORBIS_PAD_BUTTON_SQUARE){
         if(!strcmp(E.cwd,"/")){ message("Откройте папку для выбора всего содержимого"); return; }
+        if(under(E.cwd,BACKUP_DIR)){message("Архив нельзя добавить в копию");return;}
         if(marked(E.cwd)){ message("Сначала снимите отметку с родительской папки"); return; }
         bool all=true;
-        for(int i=0;i<E.count;i++) if(!marked(E.items[i].path)){ all=false; break; }
+        for(int i=0;i<E.count;i++) if(!under(E.items[i].path,BACKUP_DIR) && !marked(E.items[i].path)){ all=false; break; }
         if(all) remove_tree(E.cwd);
         else for(int i=0;i<E.count;i++) add(E.items[i].path);
     } else if(key & ORBIS_PAD_BUTTON_CROSS){
         Item *it=&E.items[E.row];
         if(it->dir && !E.mark) browse(it->path);
+        else if(under(it->path,BACKUP_DIR))message("Архив только для чтения. Вправо на файле для отправки MTP");
         else if(marked(it->path)){
             remove_tree(it->path);
             if(marked(it->path)) message("Уже входит в отмеченную папку");
@@ -207,7 +230,7 @@ static bool walk(const char *path,const char *slot,uint64_t *bytes,uint64_t tota
         uint64_t before=*bytes;
         return !copy_file_split_aware(path,dst,false,bytes,total) && *bytes-before==(uint64_t)st.st_size;
     }
-    DIR *dir=opendir(path);
+    DIR *dir=open_folder(path);
     if(!dir) return false;
     bool ok=!slot || !mkdir_p(dst,0700);
     while(ok){

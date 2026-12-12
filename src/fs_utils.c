@@ -16,6 +16,30 @@
 
 #define COPY_BUF_SIZE (4 * 1024 * 1024) // 4 MB I/O buffer
 
+// Opening a directory alone does not guarantee that its entries can be read.
+DIR *open_folder(const char *path) {
+    int fd=open(path,O_RDONLY|O_DIRECTORY|O_NOFOLLOW);
+    if(fd<0)return NULL;
+    DIR *d=fdopendir(fd);
+    if(!d){int e=errno;close(fd);errno=e;return NULL;}
+    errno=0;
+    if(!readdir(d) && errno){int e=errno;closedir(d);errno=e;return NULL;}
+    rewinddir(d);
+    return d;
+}
+
+int probe_write(const char *path){
+    char file[1024];
+    int n=snprintf(file,sizeof file,"%s/.ps4backup-XXXXXX",path);
+    if(n<0 || n>=sizeof file)return ENAMETOOLONG;
+    int fd=mkstemp(file);
+    if(fd<0)return errno?errno:EIO;
+    int e=write(fd,"1",1)==1?0:EIO;
+    if(close(fd) && !e)e=errno;
+    if(unlink(file)){e=errno;log_msg("Не удалён тестовый файл %s",file);}
+    return e;
+}
+
 // Query the object actually opened, without following a final symlink.
 int readable_info(const char *path, struct stat *info) {
     int fd = open(path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW);
@@ -84,7 +108,7 @@ bool find_usb_mount(char *out_path, size_t max_len) {
     for (int i = 0; i < 8; i++) {
         char candidate[64];
         snprintf(candidate, sizeof(candidate), "/mnt/usb%d", i);
-        DIR *dir = opendir(candidate);
+        DIR *dir = open_folder(candidate);
         if (!dir) continue;
         closedir(dir);
         snprintf(out_path, max_len, "%s", candidate);
@@ -169,7 +193,7 @@ uint64_t get_file_size(const char *path) {
 }
 
 uint64_t get_dir_size(const char *path) {
-    DIR *dir = opendir(path);
+    DIR *dir = open_folder(path);
     if (!dir) return 0;
 
     uint64_t total = 0;
@@ -380,7 +404,7 @@ static bool is_secondary_split_part(const char *name) {
 
 int copy_dir_merge(const char *src_dir, const char *dst_dir, bool backup_existing,
                    bool restore_mode, uint64_t *global_done, uint64_t global_total) {
-    DIR *dir = opendir(src_dir);
+    DIR *dir = open_folder(src_dir);
     if (!dir) {
         log_msg("Нет доступа к %s (код %d)", src_dir, errno);
         return -1;
