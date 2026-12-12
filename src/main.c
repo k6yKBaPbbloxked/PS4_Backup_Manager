@@ -64,6 +64,7 @@ static uint32_t key_action(const OrbisKeyboardData *keys) {
             if(explorer.open && (keys->mods & (ORBIS_KEYBOARD_MOD_LEFT_CTRL|ORBIS_KEYBOARD_MOD_RIGHT_CTRL)))
                 action=ORBIS_PAD_BUTTON_SQUARE;
             break;
+        case ORBIS_KEYBOARD_KEY_F3: if(explorer.open)action=ORBIS_PAD_BUTTON_L1;break;
         case ORBIS_KEYBOARD_KEY_F2:
             action=ORBIS_PAD_BUTTON_SQUARE;
             break;
@@ -230,6 +231,38 @@ static void open_list(UiState *s){
     if(!(s->mask&CATEGORY(s->category)) && !filter_count(s->category)) mark_item(-1);
 }
 
+// Suggest only a matching, readable source. Never switch profiles or trees silently.
+static bool suggest_folder(const char *root,int category){
+    const char *names[]={"app","home","av_contents","home","addcont","home"};
+    if(category<0 || category>=DATABASES)return false;
+    char path[PATH_CAP];
+    if(snprintf(path,sizeof path,"%s/%s",root,names[category])>=sizeof path)return false;
+    DIR *d=open_folder(path);
+    if(!d)return false;
+    closedir(d);browse(root);
+    if(strcmp(explorer.cwd,root))return false;
+    strcpy(explorer.message,"Найдена папка категории. OPTIONS / F9  Выбрать этот источник");
+    return true;
+}
+static void suggest_source(int category){
+    if(suggest_folder("/data/PS4IMPORT/user",category) || suggest_folder("/data/user",category))return;
+    char root[PATH_CAP];
+    for(int i=0;i<8;i++){
+        snprintf(root,sizeof root,"/mnt/usb%d/user",i);
+        if(suggest_folder(root,category))return;
+    }
+    DIR *dir=open_folder("/data/PS4IMPORT");
+    if(!dir)return;
+    struct dirent *entry;
+    while((entry=readdir(dir))){
+        if(entry->d_name[0]=='.')continue;
+        snprintf(root,sizeof root,"/data/PS4IMPORT/%s/user",entry->d_name);
+        if(suggest_folder(root,category)){closedir(dir);return;}
+    }
+    closedir(dir);
+    browse("/data/PS4IMPORT");
+}
+
 static void choose_categories(UiState *s,uint32_t buttons){
     if(s->picking){
         int n=s->item_rows;
@@ -237,13 +270,7 @@ static void choose_categories(UiState *s,uint32_t buttons){
         else if(buttons & ORBIS_PAD_BUTTON_RIGHT){
             s->source_picker=true;
             browse("/");
-            if(source_missing()){
-                const char *places[]={"/data/PS4IMPORT/user","/data/user","/data/PS4IMPORT"};
-                for(unsigned j=0;j<3;j++){
-                    DIR *d=opendir(places[j]);
-                    if(d){closedir(d);browse(places[j]);break;}
-                }
-            }
+            if(source_missing())suggest_source(s->category);
         }
         else if(!n && (buttons & ORBIS_PAD_BUTTON_TRIANGLE)) open_list(s);
         else if(!n && (buttons & ORBIS_PAD_BUTTON_CROSS)){
@@ -393,6 +420,8 @@ static void handle_input(UiState *state, uint32_t buttons) {
             browse_key(buttons&(ORBIS_PAD_BUTTON_UP|ORBIS_PAD_BUTTON_DOWN|ORBIS_PAD_BUTTON_CIRCLE));
         else if(buttons&(ORBIS_PAD_BUTTON_CROSS|ORBIS_PAD_BUTTON_RIGHT)) browse_key(ORBIS_PAD_BUTTON_RIGHT);
         if(!explorer.open) state->source_picker=false;
+    }else if(explorer.open && (buttons&ORBIS_PAD_BUTTON_RIGHT) && explorer.count && !explorer.items[explorer.row].dir){
+        phone_send(explorer.items[explorer.row].path);
     }else if (explorer.open) {
         if ((buttons & ORBIS_PAD_BUTTON_OPTIONS) && explorer.picked) {
             explorer.open = false;
@@ -459,7 +488,7 @@ static void handle_input(UiState *state, uint32_t buttons) {
 
 int main(void) {
     if (!ui_init()) {
-        notify_ps4("PS4 Custom Backup 01.18: VideoOut initialization failed");
+        notify_ps4("PS4 Custom Backup 01.19: VideoOut initialization failed");
         return 1;
     }
     UiState *state = ui_get_state();

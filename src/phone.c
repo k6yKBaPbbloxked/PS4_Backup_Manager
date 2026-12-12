@@ -1,4 +1,4 @@
-// USB still-image interface, read-only MTP initiator. No changes to the handset.
+// USB Still Image, MTP initiator. Outbound writes require explicit confirmation.
 #include "phone.h"
 #include "explorer.h"
 #include "fs_utils.h"
@@ -14,6 +14,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #define E explorer
 #ifndef PHONE_TEST
@@ -43,7 +44,9 @@ static uint8_t payload[BLOCK];
 static uint8_t in,out,buf[BLOCK] __attribute__((aligned(64)));
 static uint32_t seq,store,parents[32],ids[PICK_MAX],sizes[PICK_MAX],handles[PICK_MAX];
 static int depth,confirm=-1;
-static char folder[PATH_CAP];
+static char folder[PATH_CAP],sending[PATH_CAP];
+static bool approved,complete_list,comparing;
+static unsigned packet;
 static unsigned u16(const uint8_t *p){return p[0]+256u*p[1];}
 static uint32_t u32(const uint8_t *p){return u16(p)|(u16(p+2)<<16);}
 static void put(uint8_t *p,uint32_t v){for(int i=0;i<4;i++)p[i]=v>>(8*i);}
@@ -58,7 +61,7 @@ static bool endpoints(const uint8_t *p,int n){
             candidate=len>=9 && !q[3] && q[5]==6 && q[6]==1 && q[7]==1 ? q[2]:-1;
             in=out=0;
         }else if(candidate>=0 && q[1]==5 && len>=7 && (q[3]&3)==2 && (q[2]&15)){
-            if(q[2]&128) in=q[2];else out=q[2];
+            if(q[2]&128) in=q[2];else {out=q[2];packet=u16(q+4)&2047;}
             if(in && out){iface=candidate;return true;}
         }
     }
@@ -161,7 +164,10 @@ static int request(unsigned op,int argc,uint32_t a,uint32_t b,uint32_t c,bool da
             int off=12,done=0;
             for(;;){
                 int k=n-off;
-                if(k>size-done || write(fd,buf+off,k)!=k)return -1;
+                if(k>size-done)return -1;
+                if(comparing){
+                    if(read(fd,payload,k)!=k || memcmp(payload,buf+off,k))return -1;
+                }else if(write(fd,buf+off,k)!=k)return -1;
                 done+=k;
                 if(done==size)break;
                 off=0;n=receive();if(n<=0)return -1;
@@ -179,7 +185,7 @@ static void disconnect(void){
         usb.ReleaseInterface(dev,iface);usb.Close(dev);
     }
     if(initialized)usb.Exit();
-    initialized=session=false;dev=NULL;confirm=-1;
+    sending[0]=0;approved=false;initialized=session=false;dev=NULL;confirm=-1;
 }
 static void stop_error(void){
     int code=failure?failure:-4;
@@ -206,7 +212,7 @@ static bool filename(const uint8_t *p,int n,char *dst){
     return k && strcmp(dst,".") && strcmp(dst,"..");
 }
 static bool listing(void){
-    confirm=-1;E.count=E.row=0;E.mark=false;
+    approved=false;complete_list=false;confirm=-1;E.count=E.row=0;E.mark=false;
     snprintf(E.cwd,sizeof E.cwd,"MTP%.880s",folder);
     strcpy(E.message,"Чтение телефона...");ui_render();
     int n=depth?request(0x1007,3,store,0,parents[depth],true,-1,0):request(0x1004,0,0,0,0,true,-1,0);
@@ -228,7 +234,10 @@ static bool listing(void){
         ids[E.count++]=handles[i];
         if(i%64==63){snprintf(E.message,sizeof E.message,"Чтение MTP  %u / %u",i+1,limit);ui_render();}
     }
+    complete_list=count==(unsigned)E.count;
     strcpy(E.message,!depth && !count?"Разблокируйте телефон и выберите передачу файлов":count!=E.count?"Часть имён пропущена или превышен лимит 2048":"X  Открыть папку или выбрать файл для импорта");
+    if(sending[0] && count==E.count && (depth || count))
+        snprintf(E.message,sizeof E.message,"На телефон   %.120s",strrchr(sending,'/')+1);
     return true;
 }
 bool phone_active(void){return session;}
@@ -262,7 +271,111 @@ static void take_file(void){
     for(int i=0;i<E.count;i++)if(!strcmp(strrchr(E.items[i].path,'/')+1,end+1))E.row=i;
     strcpy(E.message,"Импорт завершён. Влево + X  Добавить файл в копию");
 }
+// ObjectInfo uses a one-byte character count followed by UTF-16LE including NUL.
+static int wire_name(const char *name,uint8_t *dst){
+    const unsigned char *p=(const unsigned char *)name;
+    int count=0;
+    while(*p){
+        unsigned c=*p++;
+        if(c>=128){
+            if(c<194 || c>=240 || (*p&192)!=128)return -1;
+            if(c<224)c=((c&31)<<6)|(*p++&63);
+            else{
+                c=((c&15)<<6)|(*p++&63);
+                if((*p&192)!=128)return -1;
+                c=(c<<6)|(*p++&63);
+                if(c<2048 || (c>=0xd800 && c<=0xdfff))return -1;
+            }
+        }
+        if(c<32 || c==127 || c=='/' || c==92 || count==254)return -1;
+        dst[1+2*count]=c;dst[2+2*count]=c>>8;count++;
+    }
+    if(!count || !strcmp(name,".") || !strcmp(name,".."))return -1;
+    dst[0]=count+1;dst[1+2*count]=dst[2+2*count]=0;
+    return 3+2*count;
+}
+static bool send_data(unsigned code,int fd,uint32_t bytes,uint32_t *handle){
+    uint32_t tx=seq++;
+    int cmd=code==0x100c?20:12;
+    put(buf,cmd);put(buf+4,1u|(code<<16));put(buf+8,tx);
+    put(buf+12,store);put(buf+16,parents[depth]);
+    if(bulk(out,cmd)!=cmd)return false;
+    put(buf,bytes+12);put(buf+4,2u|(code<<16));put(buf+8,tx);
+    uint32_t done=0;
+    int offset=12;
+    do{
+        int k=bytes-done>BLOCK-offset?BLOCK-offset:(int)(bytes-done);
+        if(fd<0)memcpy(buf+offset,payload+done,k);
+        else if(read(fd,buf+offset,k)!=k)return false;
+        int n=k+offset;
+        if(bulk(out,n)!=n)return false;
+        done+=k;offset=0;
+    }while(done<bytes);
+    if(packet && (bytes+12)%packet==0 && bulk(out,0)!=0)return false;
+    int n=receive();
+    if(n<12 || u32(buf)!=(unsigned)n || u16(buf+4)!=3 || u32(buf+8)!=tx)return false;
+    if(u16(buf+6)!=0x2001){failure=u16(buf+6);return false;}
+    if(handle){
+        if(n<24 || !u32(buf+20) || u32(buf+20)==UINT32_MAX)return false;
+        *handle=u32(buf+20);
+    }
+    return true;
+}
+bool phone_sending(void){return sending[0]!=0;}
+static bool name_free(const char *name){
+    if(!complete_list)return false;
+    for(int i=0;i<E.count;i++)if(!strcasecmp(E.items[i].path+1,name))return false;
+    return true;
+}
+static void upload_file(void){
+    const char *name=strrchr(sending,'/')+1;
+    if(!name_free(name)){strcpy(E.message,"Имя занято или список неполный. Выберите другую папку");return;}
+    if(!approved){
+        approved=true;
+        snprintf(E.message,sizeof E.message,"OPTIONS / F9 ещё раз  Отправить %.90s    Круг  Отмена",name);
+        return;
+    }
+    approved=false;
+    // Refresh the destination immediately before committing.
+    if(!listing()){stop_error();return;}
+    if(!name_free(name)){strcpy(E.message,"Имя занято или список неполный");return;}
+    int fd=open(sending,O_RDONLY|O_NOFOLLOW|O_NONBLOCK);
+    struct stat st;
+    if(fd<0 || fstat(fd,&st) || !S_ISREG(st.st_mode) || st.st_size<0 || st.st_size>32*1024*1024){
+        if(fd>=0)close(fd);
+        strcpy(E.message,"Нужен доступный файл до 32 МиБ");return;
+    }
+    memset(payload,0,600);
+    int len=wire_name(name,payload+52);
+    if(len<0){close(fd);strcpy(E.message,"Имя не поддерживается MTP");return;}
+    put(payload,store);put(payload+4,0x3000);put(payload+8,st.st_size);
+    put(payload+38,depth==1?0:parents[depth]);
+    strcpy(E.message,"Передача на телефон и сверка содержимого...");ui_render();
+    uint32_t handle=0;
+    bool ok=send_data(0x100c,-1,55+len,&handle) && send_data(0x100d,fd,st.st_size,NULL);
+    if(ok && lseek(fd,0,SEEK_SET)==0){
+        comparing=true;
+        ok=request(0x1009,1,handle,0,0,true,fd,st.st_size)==st.st_size;
+        comparing=false;
+    }else ok=false;
+    close(fd);
+    if(!ok){
+        int code=failure;session=false;disconnect();browse("/");
+        snprintf(E.message,sizeof E.message,"MTP (%d)  Передача не подтверждена. Проверьте файл на телефоне",code);
+        return;
+    }
+    disconnect();browse("/");
+    strcpy(E.message,"Отправлено на телефон. Содержимое сверено с оригиналом");
+}
+void phone_send(const char *path){
+    if(!path || !strrchr(path,'/') || strlen(path)>=sizeof sending)return;
+    strcpy(sending,path);phone_start();
+}
+
 void phone_key(uint32_t key){
+    if(sending[0] && depth && (key&ORBIS_PAD_BUTTON_OPTIONS)){upload_file();return;}
+    if(approved && (key&ORBIS_PAD_BUTTON_CIRCLE)){approved=false;strcpy(E.message,"Отправка отменена");return;}
+    approved=false;
     if(key&ORBIS_PAD_BUTTON_TRIANGLE){disconnect();browse("/");return;}
     if(key&ORBIS_PAD_BUTTON_CIRCLE){
         if(confirm>=0){confirm=-1;strcpy(E.message,"Импорт отменён");return;}
@@ -284,7 +397,8 @@ void phone_key(uint32_t key){
         else{strcat(folder,E.items[r].path);parents[depth+1]=ids[r];}
         depth++;
         if(!listing())stop_error();
-    }else if(sizes[r]>32u*1024*1024)strcpy(E.message,"Пробный импорт ограничен 32 МиБ на файл");
+    }else if(sending[0])strcpy(E.message,"Выберите папку назначения и нажмите OPTIONS / F9");
+    else if(sizes[r]>32u*1024*1024)strcpy(E.message,"Пробный импорт ограничен 32 МиБ на файл");
     else if(confirm==r)take_file();
     else{
         confirm=r;

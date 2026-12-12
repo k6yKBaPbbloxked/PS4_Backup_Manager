@@ -16,7 +16,7 @@
 #include <errno.h>
 
 bool detect_active_ps4_user(char *out_uid, size_t uid_len, char *out_name, size_t name_len) {
-    DIR *dir = opendir("/user/home");
+    DIR *dir = open_folder("/user/home");
     if (!dir) return false;
 
     struct dirent *entry;
@@ -74,7 +74,7 @@ static bool slot_name_ok(const char *name) {
 int scan_backups(const char *store, char slots[][64], int max_slots) {
     const char *base = store;
 
-    DIR *dir = opendir(base);
+    DIR *dir = open_folder(base);
     if (!dir) return 0;
 
     int count = 0;
@@ -122,7 +122,7 @@ const char *source_report(void){return parent_report;}
 static bool accessible_dir(const char *path){
     struct stat st;
     if(readable_info(path,&st) || !S_ISDIR(st.st_mode)) return false;
-    DIR *d=opendir(path);
+    DIR *d=open_folder(path);
     if(!d) return false;
     closedir(d);
     return true;
@@ -174,7 +174,7 @@ static void check_parent(int category){
         snprintf(parent_report,sizeof parent_report,"Для внешнего источника базы консоли отключены");
         return;
     }
-    DIR *d=opendir(path);
+    DIR *d=open_folder(path);
     if(!d){
         int err=errno;
         missing=category!=DATABASES;
@@ -270,7 +270,7 @@ static int write_detailed_manifest(const char *backup_root, const char *slot_nam
 
     char meta[320];
     snprintf(meta,sizeof meta,"%s/appmeta",user_source());
-    DIR *dir = opts->include_apps ? opendir(meta) : NULL;
+    DIR *dir = opts->include_apps ? open_folder(meta) : NULL;
     bool first = true;
     if (dir) {
         struct dirent *entry;
@@ -310,7 +310,7 @@ static uint64_t estimate;
 static unsigned preset_files;
 
 static void add_source(const char *src, const char *relative) {
-    DIR *d=opendir(src);
+    DIR *d=open_folder(src);
     if(!d) {
         int saved=errno;scan_problem(src,saved);errno=saved;
         if(errno!=ENOENT) {
@@ -369,7 +369,7 @@ static void collect_sources(const BackupOptions *opts) {
         bool found_profile=false;
         char home_path[320];
         snprintf(home_path,sizeof home_path,"%s/home",user_source());
-        DIR *home=opendir(home_path);
+        DIR *home=open_folder(home_path);
         if(!home){int err=errno;scan_problem(home_path,err);errno=err;}
         if(!home && errno!=ENOENT){ ++skipped; log_msg("Пропуск %s (%d)",home_path,errno); }
         if(home){
@@ -448,7 +448,7 @@ static void add_item(const char *rel,const char *name){
 static void list_children(const BackupSource *r,const char *prefix){
     char path[1024];
     if(snprintf(path,sizeof path,"%s%s%s",r->src,prefix?"/":"",prefix?prefix:"")>=(int)sizeof path){incomplete=true;return;}
-    DIR *d=opendir(path);
+    DIR *d=open_folder(path);
     if(!d){scan_problem(path,errno);return;}
     for(;;){
         errno=0;
@@ -586,7 +586,7 @@ static int preset_walk(const BackupSource *root,const char *src, const char *dst
                        uint64_t *bytes, uint64_t limit) {
     unsigned before=packages;
     if(depth>32) { log_msg("Превышена глубина папок: %s",src); return -1; }
-    DIR *dir=opendir(src);
+    DIR *dir=open_folder(src);
     if (!dir) return preset_error(src,errno,dst!=NULL);
     int rc=0;
     if(dst && depth && mkdir_p(dst,0700)) {
@@ -827,7 +827,7 @@ static bool join_path(char out[1024], const char *parent, const char *name) {
 static bool walk_slot(const char *src, const char *dst, unsigned depth,
                       uint64_t *bytes, uint64_t total) {
     if (depth > 32 || !directory(src)) return false;
-    DIR *dir = opendir(src);
+    DIR *dir = open_folder(src);
     if (!dir) return false;
     bool ok = false;
     for (;;) {

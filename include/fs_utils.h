@@ -2,6 +2,9 @@
 #define FS_UTILS_H
 
 #include <stddef.h>
+#include <dirent.h>
+DIR *open_folder(const char *path);
+int probe_write(const char *path);
 #include <stdint.h>
 #include <stdbool.h>
 
