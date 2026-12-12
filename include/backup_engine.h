@@ -5,25 +5,57 @@
 #include <stdint.h>
 #include <stddef.h>
 
+enum { BACKUP_NO_INPUT=-2, BACKUP_CONFIRM_SPACE=-3, BACKUP_SELECT_SMALL=-4 };
+#define SMALL_BACKUP_LIMIT (32ULL*1024*1024)
 typedef struct {
     bool include_apps;      // /user/app + /user/patch + /user/appmeta
-    bool include_dlc;       // /user/addcont + /user/addcont_meta + /user/license
-    bool include_savedata;  // /user/home/<uid>/savedata + savedata_meta + trophy + db
+    bool include_dlc;       // /user/addcont + /user/addcont_meta
+    bool include_savedata;  // /user/home/<uid>/savedata + savedata_meta + db
     bool include_media;     // /user/av_contents (screenshots & video clips)
     bool include_sys_dbs;   // Reference copy of /system_data/priv/mms
+    bool confirm_small;  // Explicit confirmation for a small export.
+    bool trophies, preferences, omit_custom;
 } BackupOptions;
+enum Category { GAMES, SAVES, CAPTURES, PREFERENCES, DLC, TROPHIES, DATABASES, EXTRA, CATEGORY_COUNT };
+#define CATEGORY(n) (1u << (n))
+#define ALL_CATEGORIES ((1u << CATEGORY_COUNT)-1)
+#define QUICK_SET (CATEGORY(SAVES)|CATEGORY(TROPHIES)|CATEGORY(DATABASES))
+BackupOptions backup_options(unsigned mask);
+const char *user_source(void);
+bool choose_source(const char *path);
+const char *source_report(void);
+void set_profile_id(unsigned id);
+const char *scan_message(int i);
+bool item_info_only(int i);
+#define VIEW_LIMIT 4096
+typedef struct { char path[1024]; uint64_t bytes; } ViewFile;
+typedef struct { ViewFile rows[VIEW_LIMIT]; char root[256]; int count; unsigned total; uint64_t bytes; bool active,legacy; } Preview;
+extern Preview view;
+void view_begin(void);
+void view_add(const char *prefix,const char *suffix,uint64_t size);
+bool view_archive(const char *usb,const char *name,bool importing);
+int list_items(int cat);
+int filter_count(int cat);
+void clear_filters(void);
+bool item_partial(void);
+const char *item_key(int i);
+const char *item_title(int i);
+bool item_marked(int i);
+int item_total(void);
+void mark_item(int i);
+int apply_items(void);
+int category_size(int category, uint64_t *size, unsigned *files);
 
 // Detects active local user directory in /user/home/<hex_uid> and reads username.dat
 bool detect_active_ps4_user(char *out_uid, size_t uid_len, char *out_name, size_t name_len);
 
-// Scans <usb_root>/PS4/EXPORT/BACKUP/ for available backup slots
-int scan_usb_backups(const char *usb_root, char slots[][64], int max_slots);
+// Scans <store>/ for available backup slots
+int scan_backups(const char *store, char slots[][64], int max_slots);
 
-// Creates a timestamped PS4 backup on USB without altering any console data
-int backup_create(const char *usb_root, const BackupOptions *opts);
+// Creates a timestamped PS4 backup in the selected local directory
+// 0 = success, 1 = partial (unavailable preset roots), negative = failed.
+int backup_create(const char *store, const BackupOptions *opts);
 
-// Non-destructive restore (Merge) from <usb_root>/PS4/EXPORT/BACKUP/<backup_name>
-int backup_restore_non_destructive(const char *usb_root, const char *backup_name,
-                                   const char *target_uid, const BackupOptions *opts);
-
-#endif // BACKUP_ENGINE_H
+int usb_slots(const char *usb, char slots[][64], int limit);
+const char *transfer_slot(const char *usb, const char *name, bool importing);
+#endif
