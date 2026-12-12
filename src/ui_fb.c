@@ -299,9 +299,11 @@ static void draw_explorer(void) {
     label(116,227,1370,2,WHITE,state.source_picker?"Источник данных":"Проводник");
     snprintf(info,sizeof info,"Выбрано: %d",e->picked);
     if(!state.source_picker) label(1450,221,1800,1,AQUA,info);
-    label(119,281,1800,0,ICE,e->cwd);
+    label(119,281,1400,0,ICE,e->cwd);
+    if(!phone_active() && !state.source_picker && e->count && !e->items[e->row].dir)
+        label(1420,281,1800,0,AQUA,"Вправо  На телефон");
     int top=e->row/9*9;
-    if(!e->count) label(150,397,1770,1,ICE,e->message[0]?"Нет доступных элементов":"Папка пуста");
+    if(!e->count) label(150,397,1770,1,ICE,"Нет доступных элементов");
     for(int r=0;r<9 && top+r<e->count;r++){
         Item *it=&e->items[top+r];
         bool here=top+r==e->row, checked=!phone_active() && marked(it->path);
@@ -329,6 +331,10 @@ static void draw_explorer(void) {
     label(1620,913,1800,0,ICE,info);
     if(phone_active()){
         label(116,913,1610,0,AQUA,e->message);
+        if(phone_sending()){
+            label(116,997,1800,0,WHITE,state.keyboard?"Enter  Папка    /    F9  Отправить сюда    /    Esc  Назад    /    F5  Выход":"X  Папка    /    OPTIONS  Отправить сюда    /    Круг  Назад    /    Треугольник  Выход");
+            return;
+        }
         label(116,997,1800,0,WHITE,state.keyboard?"Enter  Открыть или импортировать    /    Esc  Назад    /    F5  Отключить":"X  Открыть или импортировать    /    Круг  Назад    /    Треугольник  Отключить");
         return;
     }
@@ -338,7 +344,8 @@ static void draw_explorer(void) {
         label(116,997,1800,0,WHITE,state.keyboard?"Enter  Открыть   /   F9  Выбрать текущую папку   /   F5  Отмена":"X  Открыть   /   OPTIONS  Выбрать текущую папку   /   Треугольник  Отмена");
         return;
     }
-    label(116,913,1610,0,AQUA,e->message[0] ? e->message : state.keyboard ? "Enter  Открыть   /   Пробел  Отметить   /   Esc  Назад" :
+    label(116,913,1610,0,AQUA,e->message[0] ? e->message :
+          e->count && !e->items[e->row].dir && !e->mark ? "Вправо  Отправить файл на телефон MTP   /   Влево + X  В копию" : state.keyboard ? "Enter  Открыть   /   Пробел  Отметить   /   Esc  Назад" :
           e->mark ? "X  Отметить   /   Вправо  Открыть папку" : "X  Открыть   /   Влево + X  Добавить или убрать");
     if(!strcmp(e->cwd,"/")){
         label(116,997,1800,0,WHITE,state.keyboard?"F2  Телефон MTP    /    Enter  Открыть    /    Esc  Назад":"Квадрат  Телефон MTP    /    X  Открыть    /    Круг  Назад");
@@ -582,7 +589,7 @@ static void compose(void) {
     memcpy(screen,backdrop,sizeof(screen));
     layers(143,102,AQUA);
     label(200,114,965,1,WHITE,"PS4 Custom Backup");
-    label(542,112,800,0,ICE,"01.18");
+    label(542,112,800,0,ICE,"01.19");
     if (state.active_user_name[0]) label(1020,112,1430,0,ICE,state.active_user_name);
     bool connected = state.usb_path[0] != 0;
     dot(1517,103,7,connected ? 0xff5dffd7 : 0xffffcd83);
