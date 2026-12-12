@@ -23,6 +23,7 @@ enum Category { GAMES, SAVES, CAPTURES, PREFERENCES, DLC, TROPHIES, DATABASES, E
 BackupOptions backup_options(unsigned mask);
 const char *user_source(void);
 bool choose_source(const char *path);
+bool source_missing(void);
 const char *source_report(void);
 void set_profile_id(unsigned id);
 const char *scan_message(int i);
