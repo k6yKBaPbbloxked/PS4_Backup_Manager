@@ -1,0 +1,293 @@
+// USB still-image interface, read-only MTP initiator. No changes to the handset.
+#include "phone.h"
+#include "explorer.h"
+#include "fs_utils.h"
+#include "ui_fb.h"
+#include "logger.h"
+#include <orbis/Pad.h>
+#include <sched.h>
+#ifndef PHONE_TEST
+#include <orbis/libkernel.h>
+#include <orbis/Sysmodule.h>
+#endif
+#include <errno.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <string.h>
+#include <sys/stat.h>
+#define E explorer
+#ifndef PHONE_TEST
+#define IMPORT "/data/PS4IMPORT"
+#else
+#define IMPORT "inbox"
+#endif
+#define BLOCK 65536
+static struct {
+    int (*Init)(void);
+    void (*Exit)(void);
+    int64_t (*GetDeviceList)(void ***);
+    void (*FreeDeviceList)(void **,int);
+    int (*Open)(void *,void **);
+    void (*Close)(void *);
+    int (*GetDeviceDescriptor)(void *,void *);
+    int (*GetConfiguration)(void *,int *);
+    int (*ControlTransfer)(void *,uint8_t,uint8_t,uint16_t,uint16_t,uint8_t *,uint16_t,unsigned);
+    int (*ClaimInterface)(void *,int);
+    int (*ReleaseInterface)(void *,int);
+    int (*BulkTransfer)(void *,uint8_t,void *,int,int *,unsigned);
+} usb;
+static void *dev;
+static int module=-1, iface=-1, failure;
+static bool initialized,session;
+static uint8_t payload[BLOCK];
+static uint8_t in,out,buf[BLOCK] __attribute__((aligned(64)));
+static uint32_t seq,store,parents[32],ids[PICK_MAX],sizes[PICK_MAX],handles[PICK_MAX];
+static int depth,confirm=-1;
+static char folder[PATH_CAP];
+static unsigned u16(const uint8_t *p){return p[0]+256u*p[1];}
+static uint32_t u32(const uint8_t *p){return u16(p)|(u16(p+2)<<16);}
+static void put(uint8_t *p,uint32_t v){for(int i=0;i<4;i++)p[i]=v>>(8*i);}
+static bool endpoints(const uint8_t *p,int n){
+    int candidate=-1;
+    in=out=0;
+    for(int i=0;i+2<=n;i+=p[i]){
+        int len=p[i];
+        if(len<2 || len>n-i)return false;
+        const uint8_t *q=p+i;
+        if(q[1]==4){
+            candidate=len>=9 && !q[3] && q[5]==6 && q[6]==1 && q[7]==1 ? q[2]:-1;
+            in=out=0;
+        }else if(candidate>=0 && q[1]==5 && len>=7 && (q[3]&3)==2 && (q[2]&15)){
+            if(q[2]&128) in=q[2];else out=q[2];
+            if(in && out){iface=candidate;return true;}
+        }
+    }
+    return false;
+}
+#ifdef PHONE_TEST
+static bool connect_usb(void){return false;}
+#else
+static bool connect_usb(void){
+    if(module<0 && (sceSysmoduleIsLoaded(ORBIS_SYSMODULE_USBD)==0 ||
+                    sceSysmoduleLoadModule(ORBIS_SYSMODULE_USBD)==0)){
+        OrbisKernelModule mods[256];
+        memset(mods,0xff,sizeof mods);
+        size_t used=0;
+        if(!sceKernelGetModuleList(mods,256,&used) && used<=256){
+            for(size_t i=0;i<used;i++){
+                OrbisKernelModuleInfo info={0};
+                info.size=sizeof info;
+                if((int)mods[i]<0 || sceKernelGetModuleInfo(mods[i],&info))continue;
+                info.name[sizeof info.name-1]=0;
+                const char *name=strrchr(info.name,'/');
+                name=name?name+1:info.name;
+                if(!strcmp(name,"libSceUsbd") || !strcmp(name,"libSceUsbd.sprx")){
+                    module=mods[i];break;
+                }
+            }
+        }
+    }
+    if(module<0) module=(int)sceKernelLoadStartModule("/system/common/lib/libSceUsbd.sprx",0,NULL,0,NULL,NULL);
+    if(module<0){failure=module;return false;}
+#define BIND(x) if(sceKernelDlsym(module,"sceUsbd"#x,(void **)&usb.x)<0 || !usb.x){failure=-2;return false;}
+    BIND(Init) BIND(Exit) BIND(GetDeviceList) BIND(FreeDeviceList) BIND(Open) BIND(Close)
+    BIND(GetDeviceDescriptor) BIND(GetConfiguration) BIND(ControlTransfer)
+    BIND(ClaimInterface) BIND(ReleaseInterface) BIND(BulkTransfer)
+#undef BIND
+    failure=usb.Init();
+    if(failure<0)return false;
+    initialized=true;
+    void **list=NULL;
+    int64_t count=usb.GetDeviceList(&list);
+    failure=count<0?(int)count:-3;
+    if(!list)return false;
+    for(int j=0;j<count && j<128 && !dev;j++){
+        uint8_t desc[18]={0};
+        void *h=NULL;
+        if(usb.GetDeviceDescriptor(list[j],desc)<0 || desc[4]==9 || usb.Open(list[j],&h)<0 || !h)continue;
+        int cfg=0;
+        if(usb.GetConfiguration(h,&cfg)==0 && cfg>0){
+            for(int i=0;i<desc[17] && i<8;i++){
+                if(usb.ControlTransfer(h,128,6,0x200+i,0,buf,9,1000)!=9 || buf[5]!=cfg)continue;
+                int n=u16(buf+2);
+                if(n<9 || n>16384 || usb.ControlTransfer(h,128,6,0x200+i,0,buf,n,1500)!=n || !endpoints(buf,n))continue;
+                failure=usb.ClaimInterface(h,iface);
+                if(!failure)dev=h;
+                break;
+            }
+        }
+        if(!dev)usb.Close(h);
+    }
+    usb.FreeDeviceList(list,1);
+    return dev!=NULL;
+}
+#endif
+static int bulk(uint8_t ep,int len){
+    int got=0;
+    failure=usb.BulkTransfer(dev,ep,buf,len,&got,4000);
+    if(failure || got<0 || got>len)return -1;
+    return got;
+}
+static int receive(void){
+    int n=bulk(in,BLOCK);
+    if(!n)n=bulk(in,BLOCK);
+    return n;
+}
+// All control datasets must fit in one buffer. File data can span USB transfers.
+static int request(unsigned op,int argc,uint32_t a,uint32_t b,uint32_t c,bool data,int fd,uint32_t expected){
+    uint32_t id=seq++;
+    int len=12+4*argc;
+    put(buf,len);put(buf+4,1|(op<<16));put(buf+8,id);
+    put(buf+12,a);put(buf+16,b);put(buf+20,c);
+    if(bulk(out,len)!=len)return -1;
+    int n=receive(),size=0;
+    if(n<12 || u32(buf+8)!=id)return -1;
+    if(u16(buf+4)==2 && data){
+        uint32_t total=u32(buf);
+        if(u16(buf+6)!=op || total<(unsigned)n || total>32*1024*1024+12)return -1;
+        size=total-12;
+        if(fd<0){
+            if(total>BLOCK)return -1;
+            memcpy(payload,buf+12,n-12);
+            int have=n-12;
+            while(have<size){
+                n=receive();
+                if(n<=0 || n>size-have)return -1;
+                memcpy(payload+have,buf,n);
+                have+=n;
+            }
+        }else{
+            if(size!=expected)return -1;
+            int off=12,done=0;
+            for(;;){
+                int k=n-off;
+                if(k>size-done || write(fd,buf+off,k)!=k)return -1;
+                done+=k;
+                if(done==size)break;
+                off=0;n=receive();if(n<=0)return -1;
+            }
+        }
+        n=receive();
+    }else if(data && u16(buf+6)==0x2001)return -1;
+    if(n<12 || u32(buf)!=(unsigned)n || u16(buf+4)!=3 || u32(buf+8)!=id)return -1;
+    if(u16(buf+6)!=0x2001){failure=u16(buf+6);return -1;}
+    return size;
+}
+static void disconnect(void){
+    if(dev){
+        if(session)request(0x1003,0,0,0,0,false,-1,0);
+        usb.ReleaseInterface(dev,iface);usb.Close(dev);
+    }
+    if(initialized)usb.Exit();
+    initialized=session=false;dev=NULL;confirm=-1;
+}
+static void stop_error(void){
+    int code=failure?failure:-4;
+    session=false;
+    disconnect();browse("/");
+    snprintf(E.message,sizeof E.message,"MTP (%d)  Разблокируйте телефон и выберите передачу файлов",code);
+    log_msg("%s",E.message);
+}
+static bool filename(const uint8_t *p,int n,char *dst){
+    if(n<3 || !p[0] || 1+2*p[0]>n || u16(p+2*p[0]-1))return false;
+    int k=0;
+    for(int i=1;i<p[0];i++){
+        unsigned v=u16(p+2*i-1);
+        if(v<32 || v==47 || v==92 || v==127 || (v>=0xd800 && v<=0xdfff))return false;
+        if(v<128)dst[k++]=v;
+        else{
+            if(v>=2048){dst[k++]=224|(v>>12);dst[k++]=128|((v>>6)&63);}
+            else dst[k++]=192|(v>>6);
+            dst[k++]=128|(v&63);
+        }
+        if(k>255)return false;
+    }
+    dst[k]=0;
+    return k && strcmp(dst,".") && strcmp(dst,"..");
+}
+static bool listing(void){
+    confirm=-1;E.count=E.row=0;E.mark=false;
+    snprintf(E.cwd,sizeof E.cwd,"MTP%.880s",folder);
+    strcpy(E.message,"Чтение телефона...");ui_render();
+    int n=depth?request(0x1007,3,store,0,parents[depth],true,-1,0):request(0x1004,0,0,0,0,true,-1,0);
+    if(n<4 || u32(payload)>(unsigned)(n-4)/4)return false;
+    unsigned count=u32(payload),limit=count>PICK_MAX?PICK_MAX:count;
+    for(unsigned i=0;i<limit;i++)handles[i]=u32(payload+4+i*4);
+    for(unsigned i=0;i<limit;i++){
+        Item *it=&E.items[E.count];
+        if(!depth){
+            it->dir=true;
+            snprintf(it->path,sizeof it->path,"/Память %u (%08X)",i+1,handles[i]);
+        }else{
+            n=request(0x1008,1,handles[i],0,0,true,-1,0);
+            if(n<53)return false;
+            if(u32(payload)!=store || !filename(payload+52,n-52,it->path+1))continue;
+            it->path[0]='/';it->dir=u16(payload+4)==0x3001;
+            sizes[E.count]=u32(payload+8);
+        }
+        ids[E.count++]=handles[i];
+        if(i%64==63){snprintf(E.message,sizeof E.message,"Чтение MTP  %u / %u",i+1,limit);ui_render();}
+    }
+    strcpy(E.message,!depth && !count?"Разблокируйте телефон и выберите передачу файлов":count!=E.count?"Часть имён пропущена или превышен лимит 2048":"X  Открыть папку или выбрать файл для импорта");
+    return true;
+}
+bool phone_active(void){return session;}
+void phone_start(void){
+    strcpy(E.message,"Подключение MTP...");ui_render();
+    seq=0;depth=0;folder[0]=0;
+    if(!connect_usb() || request(0x1002,1,1,0,0,false,-1,0)<0){stop_error();return;}
+    session=true;
+    if(!listing())stop_error();
+}
+static void take_file(void){
+    int r=E.row;
+    confirm=-1;
+    char path[PATH_CAP];
+    if(snprintf(path,sizeof path,"%s%s%s",IMPORT,folder,E.items[r].path)>=(int)sizeof path){strcpy(E.message,"Слишком длинный путь");return;}
+    char *end=strrchr(path,'/');
+    *end=0;
+    if(mkdir_p(path,0755)){strcpy(E.message,"Не удалось создать папку импорта");return;}
+    uint64_t space=get_free_space(path);
+    if(!errno && space<sizes[r]+1048576ULL){strcpy(E.message,"Недостаточно места");return;}
+    *end='/';
+    int fd=open(path,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW,0600);
+    if(fd<0){snprintf(E.message,sizeof E.message,"Файл уже есть или нет записи (%d)",errno);return;}
+    strcpy(E.message,"Копирование в /data/PS4IMPORT...");ui_render();
+    int n=request(0x1009,1,ids[r],0,0,true,fd,sizes[r]);
+    int bad=close(fd);
+    if(n<0 || bad){unlink(path);stop_error();return;}
+    disconnect();browse("/");
+    *end=0;browse(path);
+    if(strcmp(E.cwd,path)){strcpy(E.message,"Импорт завершён. Откройте /data/PS4IMPORT");return;}
+    for(int i=0;i<E.count;i++)if(!strcmp(strrchr(E.items[i].path,'/')+1,end+1))E.row=i;
+    strcpy(E.message,"Импорт завершён. Влево + X  Добавить файл в копию");
+}
+void phone_key(uint32_t key){
+    if(key&ORBIS_PAD_BUTTON_TRIANGLE){disconnect();browse("/");return;}
+    if(key&ORBIS_PAD_BUTTON_CIRCLE){
+        if(confirm>=0){confirm=-1;strcpy(E.message,"Импорт отменён");return;}
+        if(!depth){disconnect();browse("/");return;}
+        *strrchr(folder,'/')=0;depth--;
+        if(!listing())stop_error();
+        return;
+    }
+    if(!E.count)return;
+    if(key&(ORBIS_PAD_BUTTON_UP|ORBIS_PAD_BUTTON_DOWN)){
+        E.row=(E.row+((key&ORBIS_PAD_BUTTON_UP)?E.count-1:1))%E.count;
+        confirm=-1;E.message[0]=0;return;
+    }
+    if(!(key&ORBIS_PAD_BUTTON_CROSS))return;
+    int r=E.row;
+    if(E.items[r].dir){
+        if(depth==31 || strlen(folder)+strlen(E.items[r].path)>=sizeof folder-40){strcpy(E.message,"Путь слишком длинный");return;}
+        if(!depth){store=ids[r];snprintf(folder,sizeof folder,"/%08X",store);parents[1]=UINT32_MAX;}
+        else{strcat(folder,E.items[r].path);parents[depth+1]=ids[r];}
+        depth++;
+        if(!listing())stop_error();
+    }else if(sizes[r]>32u*1024*1024)strcpy(E.message,"Пробный импорт ограничен 32 МиБ на файл");
+    else if(confirm==r)take_file();
+    else{
+        confirm=r;
+        snprintf(E.message,sizeof E.message,"X  Импорт в /data/PS4IMPORT  (%u байт)    Круг  Отмена",sizes[r]);
+    }
+}

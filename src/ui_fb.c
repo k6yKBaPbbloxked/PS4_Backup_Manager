@@ -1,3 +1,4 @@
+#include "phone.h"
 #include "backup_engine.h"
 #include "explorer.h"
 #include "ui_fb.h"
@@ -303,7 +304,7 @@ static void draw_explorer(void) {
     if(!e->count) label(150,397,1770,1,ICE,e->message[0]?"Нет доступных элементов":"Папка пуста");
     for(int r=0;r<9 && top+r<e->count;r++){
         Item *it=&e->items[top+r];
-        bool here=top+r==e->row, checked=marked(it->path);
+        bool here=top+r==e->row, checked=!phone_active() && marked(it->path);
         int y=310+r*62;
         uint32_t color=here ? INK : WHITE;
         box(116,y,1688,57,here ? WHITE : 0xff00133f,here ? 250:120);
@@ -326,14 +327,23 @@ static void draw_explorer(void) {
     }
     snprintf(info,sizeof info,"%d / %d",e->count ? e->row+1 : 0,e->count);
     label(1620,913,1800,0,ICE,info);
+    if(phone_active()){
+        label(116,913,1610,0,AQUA,e->message);
+        label(116,997,1800,0,WHITE,state.keyboard?"Enter  Открыть или импортировать    /    Esc  Назад    /    F5  Отключить":"X  Открыть или импортировать    /    Круг  Назад    /    Треугольник  Отключить");
+        return;
+    }
     if(state.source_picker){
-        label(116,913,1610,0,AQUA, e->message[0] && strcmp(e->cwd,"/")?e->message:
+        label(116,913,1610,0,AQUA, e->message[0] && (strcmp(e->cwd,"/") || strstr(e->message,"Открытие"))?e->message:
             !strcmp(e->cwd,"/")?"В корне подтверждение вернёт источник /user":"Откройте папку user. Выбор сбросит отметки категорий");
         label(116,997,1800,0,WHITE,state.keyboard?"Enter  Открыть   /   F9  Выбрать текущую папку   /   F5  Отмена":"X  Открыть   /   OPTIONS  Выбрать текущую папку   /   Треугольник  Отмена");
         return;
     }
     label(116,913,1610,0,AQUA,e->message[0] ? e->message : state.keyboard ? "Enter  Открыть   /   Пробел  Отметить   /   Esc  Назад" :
           e->mark ? "X  Отметить   /   Вправо  Открыть папку" : "X  Открыть   /   Влево + X  Добавить или убрать");
+    if(!strcmp(e->cwd,"/")){
+        label(116,997,1800,0,WHITE,state.keyboard?"F2  Телефон MTP    /    Enter  Открыть    /    Esc  Назад":"Квадрат  Телефон MTP    /    X  Открыть    /    Круг  Назад");
+        return;
+    }
     box(116,936,1688,1,ICE,112);
     label(116,997,1800,0,WHITE,state.keyboard ? "Ctrl+A  Выбрать всё    /    F5  Готово    /    F9  Просмотр выбранного    /    Esc  Назад" : "Квадрат   Выбрать всё     /     Круг   Назад     /     Треугольник   Готово     /     OPTIONS   Просмотр выбранного");
 }
@@ -465,7 +475,11 @@ static void draw_categories(void) {
         if(!n){
             label(116,410,1780,1,WHITE,"Нет доступных данных в этой категории");
             label(116,477,1780,0,ICE,source_report());
-            for(int j=0;j<4;j++) label(116,553+j*58,1780,0,AQUA,scan_message(j));
+            if(source_missing()){
+                label(116,553,1780,0,AQUA,"Вправо  Выбрать доступную папку с app, home или addcont");
+                label(116,618,1780,0,ICE,"X  Проводник     /     В корне нажмите Квадрат или F2 для телефона MTP");
+                label(116,683,1780,0,ICE,"Импорт с телефона сохраняется в /data/PS4IMPORT");
+            }else for(int j=0;j<4;j++) label(116,553+j*58,1780,0,AQUA,scan_message(j));
         }
         for(int i=start;i<n && i<start+8;i++){
             int y=281+(i-start)*76;
@@ -568,7 +582,7 @@ static void compose(void) {
     memcpy(screen,backdrop,sizeof(screen));
     layers(143,102,AQUA);
     label(200,114,965,1,WHITE,"PS4 Custom Backup");
-    label(542,112,800,0,ICE,"01.17");
+    label(542,112,800,0,ICE,"01.18");
     if (state.active_user_name[0]) label(1020,112,1430,0,ICE,state.active_user_name);
     bool connected = state.usb_path[0] != 0;
     dot(1517,103,7,connected ? 0xff5dffd7 : 0xffffcd83);

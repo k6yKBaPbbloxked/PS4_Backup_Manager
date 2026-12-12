@@ -1,3 +1,4 @@
+#include "phone.h"
 #include "explorer.h"
 #include "logger.h"
 #include "fs_utils.h"
@@ -5,6 +6,7 @@
 #include "ui_fb.h"
 #include <stdio.h>
 #include <errno.h>
+#include <dirent.h>
 #include <string.h>
 #include <orbis/Pad.h>
 #include <orbis/UserService.h>
@@ -63,7 +65,7 @@ static uint32_t key_action(const OrbisKeyboardData *keys) {
                 action=ORBIS_PAD_BUTTON_SQUARE;
             break;
         case ORBIS_KEYBOARD_KEY_F2:
-            if(!explorer.open) action=ORBIS_PAD_BUTTON_SQUARE;
+            action=ORBIS_PAD_BUTTON_SQUARE;
             break;
         case ORBIS_KEYBOARD_KEY_F5: action=ORBIS_PAD_BUTTON_TRIANGLE; break;
         case ORBIS_KEYBOARD_KEY_F9:
@@ -235,6 +237,13 @@ static void choose_categories(UiState *s,uint32_t buttons){
         else if(buttons & ORBIS_PAD_BUTTON_RIGHT){
             s->source_picker=true;
             browse("/");
+            if(source_missing()){
+                const char *places[]={"/data/PS4IMPORT/user","/data/user","/data/PS4IMPORT"};
+                for(unsigned j=0;j<3;j++){
+                    DIR *d=opendir(places[j]);
+                    if(d){closedir(d);browse(places[j]);break;}
+                }
+            }
         }
         else if(!n && (buttons & ORBIS_PAD_BUTTON_TRIANGLE)) open_list(s);
         else if(!n && (buttons & ORBIS_PAD_BUTTON_CROSS)){
@@ -366,7 +375,11 @@ static void handle_input(UiState *state, uint32_t buttons) {
         return;
     }
     state->status[0] = 0;
-    if(state->source_picker && explorer.open){
+    if(explorer.open && phone_active()){
+        phone_key(buttons);
+    }else if(explorer.open && !state->source_picker && !strcmp(explorer.cwd,"/") && (buttons & ORBIS_PAD_BUTTON_SQUARE)){
+        phone_start();
+    }else if(state->source_picker && explorer.open){
         if(buttons & ORBIS_PAD_BUTTON_OPTIONS){
             if(choose_source(explorer.cwd)){
                 state->source_picker=false;
@@ -446,7 +459,7 @@ static void handle_input(UiState *state, uint32_t buttons) {
 
 int main(void) {
     if (!ui_init()) {
-        notify_ps4("PS4 Custom Backup 01.17: VideoOut initialization failed");
+        notify_ps4("PS4 Custom Backup 01.18: VideoOut initialization failed");
         return 1;
     }
     UiState *state = ui_get_state();
