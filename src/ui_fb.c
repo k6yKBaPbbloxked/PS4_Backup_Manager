@@ -1,355 +1,707 @@
+#include "backup_engine.h"
+#include "explorer.h"
 #include "ui_fb.h"
+#include "glyphs.h"
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
+#include <math.h>
+#include <stdlib.h>
+#ifndef UI_PREVIEW
+#include <orbis/VideoOut.h>
+#include <sched.h>
+#include <orbis/libkernel.h>
+#endif
 
-// Minimal Orbis VideoOut & DirectMemory ABI declarations (no external UI libs required)
-typedef struct {
-    uint32_t pixelFormat;
-    uint32_t tilingMode;
-    uint32_t aspectRatio;
-    uint32_t width;
-    uint32_t height;
-    uint32_t pitchInPixel;
-    uint32_t option;
-    uint32_t reserved0;
-    uint64_t reserved1;
-} SceVideoOutBufferAttribute;
+#define WIDTH 1920
+#define HEIGHT 1080
+#define WHITE 0xffffffffu
+#define ICE 0xffc3e6ffu
+#define AQUA 0xff73f2ffu
+#define INK 0xff063d88u
+#define LOG_ROWS 11
 
-extern int sceVideoOutOpen(int userId, int busType, int index, const void *param);
-extern int sceVideoOutClose(int handle);
-extern void sceVideoOutSetBufferAttribute(SceVideoOutBufferAttribute *attr, uint32_t format, uint32_t tiling, uint32_t aspect, uint32_t width, uint32_t height, uint32_t pitch);
-extern int sceVideoOutRegisterBuffers(int handle, int startIndex, void * const *addresses, int bufferNum, const SceVideoOutBufferAttribute *attr);
-extern int sceVideoOutSubmitFlip(int handle, int bufferIndex, int flipMode, int64_t flipArg);
-extern int sceKernelAllocateDirectMemory(int64_t searchStart, int64_t searchEnd, size_t len, size_t alignment, int memoryType, int64_t *physAddrOut);
-extern int sceKernelMapDirectMemory(void **addr, size_t len, int prot, int flags, int64_t directMemoryStart, size_t alignment);
+static UiState state;
+static char history[LOG_ROWS][180];
+static int rows;
+static uint32_t backdrop[HEIGHT][WIDTH];
+static uint32_t screen[HEIGHT][WIDTH];
 
-#define FB_WIDTH  1920
-#define FB_HEIGHT 1080
-#define FB_PITCH  1920
-#define FB_BPP    4
-#define FB_SIZE   (FB_WIDTH * FB_HEIGHT * FB_BPP)
+static uint32_t mix(uint32_t a, uint32_t b, unsigned weight) {
+    unsigned inv = 256 - weight;
+    unsigned outer = ((a & 0xff00ff) * inv + (b & 0xff00ff) * weight) >> 8;
+    unsigned green = ((a & 0xff00) * inv + (b & 0xff00) * weight) >> 8;
+    return 0xff000000 | (outer & 0xff00ff) | (green & 0xff00);
+}
 
-#define LOG_LINES 14
-#define LOG_LEN   110
-
-static int g_video = -1;
-static uint32_t *g_buffers[2] = { NULL, NULL };
-static int g_cur_buf = 0;
-static bool g_ui_ready = false;
-
-static UiState g_state;
-static char g_logs[LOG_LINES][LOG_LEN];
-static int g_log_count = 0;
-
-// Compact 8x8 ASCII font (0x20..0x7E)
-static const uint8_t font8x8[95][8] = {
-    {0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00}, // ' '
-    {0x18,0x3C,0x3C,0x18,0x18,0x00,0x18,0x00}, // '!'
-    {0x36,0x36,0x00,0x00,0x00,0x00,0x00,0x00}, // '"'
-    {0x36,0x36,0x7F,0x36,0x7F,0x36,0x36,0x00}, // '#'
-    {0x0C,0x3E,0x03,0x1E,0x30,0x1F,0x0C,0x00}, // '$'
-    {0x00,0x63,0x33,0x18,0x0C,0x66,0x63,0x00}, // '%'
-    {0x1C,0x36,0x1C,0x6E,0x3B,0x33,0x6E,0x00}, // '&'
-    {0x06,0x06,0x03,0x00,0x00,0x00,0x00,0x00}, // '''
-    {0x18,0x0C,0x06,0x06,0x06,0x0C,0x18,0x00}, // '('
-    {0x06,0x0C,0x18,0x18,0x18,0x0C,0x06,0x00}, // ')'
-    {0x00,0x66,0x3C,0xFF,0x3C,0x66,0x00,0x00}, // '*'
-    {0x00,0x0C,0x0C,0x3F,0x0C,0x0C,0x00,0x00}, // '+'
-    {0x00,0x00,0x00,0x00,0x00,0x0C,0x0C,0x06}, // ','
-    {0x00,0x00,0x00,0x3F,0x00,0x00,0x00,0x00}, // '-'
-    {0x00,0x00,0x00,0x00,0x00,0x0C,0x0C,0x00}, // '.'
-    {0x60,0x30,0x18,0x0C,0x06,0x03,0x01,0x00}, // '/'
-    {0x3E,0x63,0x73,0x7B,0x6F,0x67,0x3E,0x00}, // '0'
-    {0x0C,0x0E,0x0C,0x0C,0x0C,0x0C,0x3F,0x00}, // '1'
-    {0x1E,0x33,0x30,0x1C,0x06,0x33,0x3F,0x00}, // '2'
-    {0x1E,0x33,0x30,0x1C,0x30,0x33,0x1E,0x00}, // '3'
-    {0x38,0x3C,0x36,0x33,0x7F,0x30,0x78,0x00}, // '4'
-    {0x3F,0x03,0x1F,0x30,0x30,0x33,0x1E,0x00}, // '5'
-    {0x1C,0x06,0x03,0x1F,0x33,0x33,0x1E,0x00}, // '6'
-    {0x3F,0x33,0x30,0x18,0x0C,0x0C,0x0C,0x00}, // '7'
-    {0x1E,0x33,0x33,0x1E,0x33,0x33,0x1E,0x00}, // '8'
-    {0x1E,0x33,0x33,0x3E,0x30,0x18,0x0E,0x00}, // '9'
-    {0x00,0x0C,0x0C,0x00,0x00,0x0C,0x0C,0x00}, // ':'
-    {0x00,0x0C,0x0C,0x00,0x00,0x0C,0x0C,0x06}, // ';'
-    {0x18,0x0C,0x06,0x03,0x06,0x0C,0x18,0x00}, // '<'
-    {0x00,0x00,0x3F,0x00,0x00,0x3F,0x00,0x00}, // '='
-    {0x06,0x0C,0x18,0x30,0x18,0x0C,0x06,0x00}, // '>'
-    {0x1E,0x33,0x30,0x18,0x0C,0x00,0x0C,0x00}, // '?'
-    {0x3E,0x63,0x7B,0x7B,0x7B,0x03,0x1E,0x00}, // '@'
-    {0x0C,0x1E,0x33,0x33,0x3F,0x33,0x33,0x00}, // 'A'
-    {0x3F,0x66,0x66,0x3E,0x66,0x66,0x3F,0x00}, // 'B'
-    {0x3C,0x66,0x03,0x03,0x03,0x66,0x3C,0x00}, // 'C'
-    {0x1F,0x36,0x66,0x66,0x66,0x36,0x1F,0x00}, // 'D'
-    {0x7F,0x46,0x16,0x1E,0x16,0x46,0x7F,0x00}, // 'E'
-    {0x7F,0x46,0x16,0x1E,0x16,0x06,0x0F,0x00}, // 'F'
-    {0x3C,0x66,0x03,0x03,0x73,0x66,0x7C,0x00}, // 'G'
-    {0x33,0x33,0x33,0x3F,0x33,0x33,0x33,0x00}, // 'H'
-    {0x1E,0x0C,0x0C,0x0C,0x0C,0x0C,0x1E,0x00}, // 'I'
-    {0x78,0x30,0x30,0x30,0x33,0x33,0x1E,0x00}, // 'J'
-    {0x67,0x66,0x36,0x1E,0x36,0x66,0x67,0x00}, // 'K'
-    {0x0F,0x06,0x06,0x06,0x46,0x66,0x7F,0x00}, // 'L'
-    {0x63,0x77,0x7F,0x7F,0x6B,0x63,0x63,0x00}, // 'M'
-    {0x63,0x67,0x6F,0x7B,0x73,0x63,0x63,0x00}, // 'N'
-    {0x1C,0x36,0x63,0x63,0x63,0x36,0x1C,0x00}, // 'O'
-    {0x3F,0x66,0x66,0x3E,0x06,0x06,0x0F,0x00}, // 'P'
-    {0x1E,0x33,0x33,0x33,0x3B,0x1E,0x38,0x00}, // 'Q'
-    {0x3F,0x66,0x66,0x3E,0x36,0x66,0x67,0x00}, // 'R'
-    {0x1E,0x33,0x07,0x0E,0x38,0x33,0x1E,0x00}, // 'S'
-    {0x3F,0x2D,0x0C,0x0C,0x0C,0x0C,0x1E,0x00}, // 'T'
-    {0x33,0x33,0x33,0x33,0x33,0x33,0x3F,0x00}, // 'U'
-    {0x33,0x33,0x33,0x33,0x33,0x1E,0x0C,0x00}, // 'V'
-    {0x63,0x63,0x63,0x6B,0x7F,0x77,0x63,0x00}, // 'W'
-    {0x63,0x63,0x36,0x1C,0x1C,0x36,0x63,0x00}, // 'X'
-    {0x33,0x33,0x33,0x1E,0x0C,0x0C,0x1E,0x00}, // 'Y'
-    {0x7F,0x63,0x31,0x18,0x4C,0x66,0x7F,0x00}, // 'Z'
-    {0x1E,0x06,0x06,0x06,0x06,0x06,0x1E,0x00}, // '['
-    {0x03,0x06,0x0C,0x18,0x30,0x60,0x40,0x00}, // '\'
-    {0x1E,0x18,0x18,0x18,0x18,0x18,0x1E,0x00}, // ']'
-    {0x08,0x1C,0x36,0x63,0x00,0x00,0x00,0x00}, // '^'
-    {0x00,0x00,0x00,0x00,0x00,0x00,0x00,0xFF}, // '_'
-    {0x0C,0x0C,0x18,0x00,0x00,0x00,0x00,0x00}, // '`'
-    {0x00,0x00,0x1E,0x30,0x3E,0x33,0x6E,0x00}, // 'a'
-    {0x07,0x06,0x06,0x3E,0x66,0x66,0x3B,0x00}, // 'b'
-    {0x00,0x00,0x1E,0x33,0x03,0x33,0x1E,0x00}, // 'c'
-    {0x38,0x30,0x30,0x3E,0x33,0x33,0x6E,0x00}, // 'd'
-    {0x00,0x00,0x1E,0x33,0x3F,0x03,0x1E,0x00}, // 'e'
-    {0x1C,0x36,0x06,0x0F,0x06,0x06,0x0F,0x00}, // 'f'
-    {0x00,0x00,0x6E,0x33,0x33,0x3E,0x30,0x1F}, // 'g'
-    {0x07,0x06,0x36,0x6E,0x66,0x66,0x67,0x00}, // 'h'
-    {0x0C,0x00,0x0E,0x0C,0x0C,0x0C,0x1E,0x00}, // 'i'
-    {0x30,0x00,0x30,0x30,0x30,0x33,0x33,0x1E}, // 'j'
-    {0x07,0x06,0x66,0x36,0x1E,0x36,0x67,0x00}, // 'k'
-    {0x0E,0x0C,0x0C,0x0C,0x0C,0x0C,0x1E,0x00}, // 'l'
-    {0x00,0x00,0x33,0x7F,0x7F,0x6B,0x63,0x00}, // 'm'
-    {0x00,0x00,0x1F,0x33,0x33,0x33,0x33,0x00}, // 'n'
-    {0x00,0x00,0x1E,0x33,0x33,0x33,0x1E,0x00}, // 'o'
-    {0x00,0x00,0x3B,0x66,0x66,0x3E,0x06,0x0F}, // 'p'
-    {0x00,0x00,0x6E,0x33,0x33,0x3E,0x30,0x78}, // 'q'
-    {0x00,0x00,0x3B,0x6E,0x66,0x06,0x0F,0x00}, // 'r'
-    {0x00,0x00,0x3E,0x03,0x1E,0x30,0x1F,0x00}, // 's'
-    {0x08,0x0C,0x3E,0x0C,0x0C,0x2C,0x18,0x00}, // 't'
-    {0x00,0x00,0x33,0x33,0x33,0x33,0x6E,0x00}, // 'u'
-    {0x00,0x00,0x33,0x33,0x33,0x1E,0x0C,0x00}, // 'v'
-    {0x00,0x00,0x63,0x6B,0x7F,0x7F,0x36,0x00}, // 'w'
-    {0x00,0x00,0x63,0x36,0x1C,0x36,0x63,0x00}, // 'x'
-    {0x00,0x00,0x33,0x33,0x33,0x3E,0x30,0x1F}, // 'y'
-    {0x00,0x00,0x3F,0x19,0x0C,0x26,0x3F,0x00}, // 'z'
-    {0x38,0x0C,0x0C,0x07,0x0C,0x0C,0x38,0x00}, // '{'
-    {0x18,0x18,0x18,0x00,0x18,0x18,0x18,0x00}, // '|'
-    {0x07,0x0C,0x0C,0x38,0x0C,0x0C,0x07,0x00}, // '}'
-    {0x6E,0x3B,0x00,0x00,0x00,0x00,0x00,0x00}  // '~'
-};
-
-static void fill_rect(uint32_t *fb, int x, int y, int w, int h, uint32_t color) {
-    if (x < 0) { w += x; x = 0; }
-    if (y < 0) { h += y; y = 0; }
-    if (x + w > FB_WIDTH) w = FB_WIDTH - x;
-    if (y + h > FB_HEIGHT) h = FB_HEIGHT - y;
-    for (int row = y; row < y + h; row++) {
-        uint32_t *dst = fb + row * FB_PITCH + x;
-        for (int col = 0; col < w; col++) {
-            dst[col] = color;
+static void background(void) {
+    for (int x = 0; x < WIDTH; ++x) {
+        double u = (double)x / WIDTH;
+        double crest = 570 + 190 * sin(u * 5.2 + 0.6);
+        for (int y = 0; y < HEIGHT; ++y) {
+            double dx = (x - 1460) / 1150.0, dy = (y - 365) / 640.0;
+            uint32_t base = mix(0xff001446, 0xff0864de, 242.0 / (1 + dx*dx + dy*dy));
+            double dist = (y - crest) / 115;
+            backdrop[y][x] = mix(base, 0xff039cff, 110.0 / (1 + dist*dist));
+        }
+        for (int k = 0; k < 64; ++k) {
+            double v = k / 63.0;
+            double pos = crest + 18*sin(u*8.0) + v*(65 + 142*sin(7*u+1.9)) + 45*v*v;
+            int y = (int)pos;
+            unsigned strength = k == 0 ? 150 : 16 + (63-k)/3;
+            unsigned sub = strength * (pos-y);
+            backdrop[y][x] = mix(backdrop[y][x], AQUA, strength-sub);
+            backdrop[y+1][x] = mix(backdrop[y+1][x], AQUA, sub);
         }
     }
 }
 
-static void draw_char(uint32_t *fb, int x, int y, char c, int scale, uint32_t color) {
-    if (c < 0x20 || c > 0x7E) c = '?';
-    const uint8_t *glyph = font8x8[c - 0x20];
-    for (int row = 0; row < 8; row++) {
-        uint8_t bits = glyph[row];
-        for (int col = 0; col < 8; col++) {
-            if (bits & (1 << col)) {
-                fill_rect(fb, x + col * scale, y + row * scale, scale, scale, color);
-            }
+static void box(int x, int y, int w, int h, uint32_t color, int alpha) {
+    for (int j = y; j < y+h; ++j)
+        for (int i = x; i < x+w; ++i)
+            screen[j][i] = mix(screen[j][i], color, alpha);
+}
+
+static void dot(int x, int y, int r, uint32_t color) {
+    for (int j = -r; j <= r; ++j)
+        for (int i = -r; i <= r; ++i)
+            if (i*i+j*j <= r*r) screen[y+j][x+i] = color;
+}
+
+static void line(int x, int y, int a, int b, int r, uint32_t color) {
+    int dx = a-x, dy = b-y;
+    int steps = abs(dx) + abs(dy);
+    if (!steps) return;
+    for (int i=0; i<=steps; ++i)
+        dot(x+dx*i/steps, y+dy*i/steps, r, color);
+}
+
+static void ring(int x, int y, int radius, int stroke, uint32_t color) {
+    for (int j = -radius; j <= radius; ++j) {
+        for (int i = -radius; i <= radius; ++i) {
+            float opacity = radius - sqrtf((float)(i*i + j*j));
+            if (opacity <= 0 || opacity >= stroke+1) continue;
+            if (opacity > stroke) opacity = stroke+1-opacity;
+            if (opacity > 1) opacity = 1;
+            screen[y+j][x+i] = mix(screen[y+j][x+i], color, 255*opacity);
         }
     }
 }
 
-static void draw_text(uint32_t *fb, int x, int y, const char *str, int scale, uint32_t color) {
-    int cx = x;
-    while (*str) {
-        if (*str == '\n') {
-            y += 10 * scale;
-            cx = x;
+// ASCII and Cyrillic. Consume unsupported codepoints as a single placeholder.
+static int next_glyph(const unsigned char **cursor) {
+    unsigned c = *(*cursor)++;
+    if (c >= 32 && c < 127) return c-32;
+    if ((c == 208 || c == 209) && (**cursor & 192) == 128) {
+        unsigned code = ((c & 31)<<6) | (*(*cursor)++ & 63);
+        if (code >= 1040 && code <= 1103) return 95 + code-1040;
+        if (code == 1025) return 159;
+        if (code == 1105) return 160;
+    }
+    while ((**cursor & 192) == 128) ++*cursor;
+    return '?' - 32;
+}
+
+static void label(int x, int baseline, int limit, int font, uint32_t color, const char *text) {
+    const unsigned char *cursor = (const unsigned char *)text;
+    while (*cursor) {
+        const Glyph *g = &glyphs[font][next_glyph(&cursor)];
+        if (x + g->advance > limit || x + g->left + g->width > limit) break;
+        const unsigned char *mask = glyph_alpha + g->offset;
+        for (int j=0; j<g->height; ++j) {
+            uint32_t *p = &screen[baseline + g->top + j][x + g->left];
+            for (int i=0; i<g->width; ++i, ++mask)
+                if (*mask) p[i] = mix(p[i], color, *mask);
+        }
+        x += g->advance;
+    }
+}
+
+static void layers(int x, int y, uint32_t c) {
+    line(x-25,y-10,x,y-22,2,c);
+    line(x,y-22,x+25,y-10,2,c);
+    for (int i = -10; i <= 12; i+=11) {
+        line(x-25,y+i,x,y+i+12,2,c);
+        line(x,y+i+12,x+25,y+i,2,c);
+    }
+}
+
+enum { BOLT_ICON = MAX_MENU_ITEMS };
+static void icon(int index, int x, int y, uint32_t c) {
+    switch (index) {
+    case CREATE:
+        layers(x,y,c);
+        break;
+    case BOLT_ICON:
+        line(x+6,y-23,x-14,y+3,2,c);
+        line(x-14,y+3,x+1,y+3,2,c);
+        line(x+1,y+3,x-5,y+23,2,c);
+        line(x-5,y+23,x+16,y-4,2,c);
+        line(x+16,y-4,x+2,y-4,2,c);
+        line(x+2,y-4,x+6,y-23,2,c);
+        break;
+    case FILES:
+        box(x-22,y-12,44,30,c,256);
+        box(x-22,y-19,19,9,c,256);
+        box(x-18,y-8,36,22,state.menu_index==FILES ? WHITE : INK,256);
+        break;
+    case IMPORT_USB:
+    case ARCHIVE:
+        line(x-21,y-10,x+21,y-10,2,c);
+        line(x-21,y-10,x-21,y+17,2,c);
+        line(x+21,y-10,x+21,y+17,2,c);
+        line(x-21,y+17,x+21,y+17,2,c);
+        line(x-23,y-18,x+23,y-18,2,c);
+        line(x-6,y-1,x+6,y-1,2,c);
+        break;
+    case JOURNAL:
+        for (int j=-14;j<=14;j+=14) {
+            dot(x-20,y+j,3,c);
+            line(x-9,y+j,x+21,y+j,2,c);
+        }
+        break;
+    }
+}
+
+static void drive_symbol(int x, int y) {
+    ring(x,y,104,2,0xff64cfff);
+    ring(x,y,94,2,0xff348cec);
+    for (int i=0;i<2;++i) {
+        int top=y-48+i*54;
+        box(x-61,top,122,42,WHITE,256);
+        box(x-57,top+4,114,34,INK,256);
+        dot(x+39,top+21,6,AQUA);
+        box(x-41,top+19,40,4,WHITE,256);
+    }
+}
+
+static void menu(void) {
+    const char *names[] = {"Создать копию", "Проводник", "С PS4 на USB", "С USB на PS4", "Журнал"};
+    const char *details[] = {"Выбрать категории данных",
+                             "Добавить файлы и папки", "Скопировать архив на флешку", "Добавить в локальный архив", "Последние события и ошибки"};
+    for (int i=0;i<MAX_MENU_ITEMS;++i){
+        int y = 292+i*117;
+        bool selected = i == state.menu_index;
+        box(116,y,752,106,selected ? WHITE : 0xff00133f,selected ? 248 : 115);
+        if (selected) box(116,y,8,106,AQUA,256);
+        uint32_t color = selected ? INK : WHITE;
+        icon(i,183,y+53,color);
+        label(244,y+47,833,1,color,names[i]);
+        label(244,y+85,833,0,selected ? 0xff315884 : ICE,details[i]);
+        if (selected) {
+            line(812,y+43,822,y+53,2,color);
+            line(822,y+53,812,y+63,2,color);
+        }
+    }
+}
+
+static void panel(void) {
+    char text[240];
+    bool connected = state.writable;
+    if (state.busy) {
+        label(972,433,1800,2,WHITE,"Обработка данных");
+        double fraction = state.bytes_total ? (double)state.bytes_done/state.bytes_total : 0;
+        if (fraction > 1) fraction = 1;
+        snprintf(text,sizeof(text),"%.0f%%     %.1f МБ",fraction*100,state.bytes_done/1048576.0);
+        label(972,503,1800,1,WHITE,text);
+        box(972,540,806,12,INK,200);
+        box(972,540,(int)(806*fraction),12,AQUA,256);
+        label(972,620,1800,0,WHITE,state.current_item);
+        return;
+    }
+    if (state.menu_index == FILES) {
+        label(975,387,1790,2,WHITE,"Дополнительно");
+        snprintf(text,sizeof text,"Выбрано путей: %d",explorer.picked);
+        label(975,462,1790,1,AQUA,text);
+        label(975,540,1790,0,WHITE,"Влево и X  /  Добавить или убрать");
+        label(975,590,1790,0,WHITE,"Квадрат  /  Выбрать всё в папке");
+        label(975,640,1790,0,WHITE,"Треугольник  /  Вернуться в меню");
+        label(975,690,1790,0,WHITE,"OPTIONS  /  Просмотр выбранного");
+        label(975,790,1790,0,ICE,"Выбор действует до закрытия приложения");
+        return;
+    }
+    if (state.menu_index == JOURNAL) {
+        box(930,292,874,575,0xff00133f,160);
+        label(970,355,1770,1,WHITE,"Журнал сеанса");
+        for (int i=0;i<rows;++i)
+            label(970,410+40*i,1770,0,i==rows-1 ? AQUA : ICE,history[i]);
+        return;
+    }
+    if ((state.menu_index == ARCHIVE || state.menu_index == IMPORT_USB) && state.backup_slot_count) {
+        int n = state.selected_slot;
+        snprintf(text,sizeof(text),"Копия %d из %d",n+1,state.backup_slot_count);
+        label(987,460,1790,1,ICE,text);
+        label(987,546,1790,2,WHITE,state.backup_slots[n]);
+        label(987,619,1790,0,ICE,"Влево / вправо  Выбор     X / Enter  Просмотр");
+        snprintf(text,sizeof(text),"%s%s",state.menu_index == IMPORT_USB ? "На PS4: " : "На USB: ",
+                 state.menu_index == IMPORT_USB ? "/data/PS4BACKUP/" : "/PS4/EXPORT/BACKUP/");
+        label(987,690,1790,0,AQUA,text);
+        label(987,742,1790,0,WHITE,state.usb_path[0] ? "Оригинал останется на месте" : "Подключите USB");
+        return;
+    }
+    drive_symbol(1370,442);
+    if (state.menu_index == IMPORT_USB) {
+        label(1110,640,1800,2,WHITE,state.usb_path[0] ? "Нет копий на USB" : "Подключите USB");
+        label(1200,711,1800,0,ICE,"/PS4/EXPORT/BACKUP/");
+        return;
+    }
+    const char *title = !connected ? "Проверьте доступ" :
+        state.menu_index == ARCHIVE ? "Архив пуст" : "Локальный диск";
+    int length = 0;
+    const unsigned char *cursor = (const unsigned char *)title;
+    while (*cursor) length += glyphs[2][next_glyph(&cursor)].advance;
+    label(1370-length/2,640,1800,2,WHITE,title);
+    if (!connected) {
+        label(1138,704,1800,0,ICE,"Проверка /data/PS4BACKUP/");
+        label(1199,748,1800,0,ICE,"Квадрат  /  Журнал");
+    } else {
+        snprintf(text,sizeof(text),"/data/PS4BACKUP/     Копий: %d",state.backup_slot_count);
+        label(1120,704,1800,0,ICE,text);
+        if (state.disk_free_bytes) {
+            snprintf(text,sizeof(text),"Свободно %.1f ГБ", state.disk_free_bytes/1073741824.0);
+            label(1250,748,1800,0,ICE,text);
+        }
+    }
+}
+
+static void footer(void) {
+    int y = 988;
+    box(116,936,1688,1,ICE,112);
+    if (state.busy) {
+        label(117,997,1790,0,WHITE,"Не выключайте консоль во время копирования");
+        return;
+    }
+    if(state.keyboard){
+        label(116,997,1800,0,WHITE,"Enter  Открыть     /     Esc  Назад     /     F2  Журнал     /     F5  Обновить     /     Стрелки  Выбор");
+        return;
+    }
+    line(122,y-10,142,y+10,2,ICE);
+    line(122,y+10,142,y-10,2,ICE);
+    label(159,y+9,440,0,WHITE,state.menu_index <= FILES ? "Открыть" :
+          (state.menu_index == ARCHIVE || state.menu_index == IMPORT_USB) && state.backup_slot_count ? "Копировать" : "Обновить");
+    line(401,y-13,387,y+11,2,AQUA);
+    line(387,y+11,415,y+11,2,AQUA);
+    line(415,y+11,401,y-13,2,AQUA);
+    label(432,y+9,683,0,WHITE,"Обновить");
+    uint32_t pink = 0xffffbce9;
+    box(727,y-12,26,3,pink,256);
+    box(727,y+10,26,3,pink,256);
+    box(727,y-12,3,25,pink,256);
+    box(750,y-12,3,25,pink,256);
+    label(772,y+9,1090,0,WHITE,"Журнал");
+    ring(1680,y,16,3,0xffffa7a5);
+    label(1710,y+9,1815,0,WHITE,"Назад");
+}
+
+static void draw_explorer(void) {
+    Explorer *e=&explorer;
+    char info[160];
+    label(116,227,1370,2,WHITE,state.source_picker?"Источник данных":"Проводник");
+    snprintf(info,sizeof info,"Выбрано: %d",e->picked);
+    if(!state.source_picker) label(1450,221,1800,1,AQUA,info);
+    label(119,281,1800,0,ICE,e->cwd);
+    int top=e->row/9*9;
+    if(!e->count) label(150,397,1770,1,ICE,e->message[0]?"Нет доступных элементов":"Папка пуста");
+    for(int r=0;r<9 && top+r<e->count;r++){
+        Item *it=&e->items[top+r];
+        bool here=top+r==e->row, checked=marked(it->path);
+        int y=310+r*62;
+        uint32_t color=here ? INK : WHITE;
+        box(116,y,1688,57,here ? WHITE : 0xff00133f,here ? 250:120);
+        box(116,y,78,57,here && e->mark ? AQUA : INK,here && e->mark ? 256:76);
+        box(141,y+15,28,28,color,256);
+        box(144,y+18,22,22,here ? (e->mark ? AQUA : WHITE) : INK,256);
+        if(checked){
+            line(147,y+28,153,y+34,2,here ? INK:AQUA);
+            line(153,y+34,164,y+22,2,here ? INK:AQUA);
+        }
+        if(it->dir){
+            box(218,y+18,36,24,color,256);
+            box(218,y+13,16,6,color,256);
         } else {
-            draw_char(fb, cx, y, *str, scale, color);
-            cx += 9 * scale;
+            box(224,y+13,24,31,color,256);
+            box(228,y+17,16,23,here ? WHITE : INK,256);
         }
-        str++;
+        label(285,y+39,1510,1,color,strrchr(it->path,'/')+1);
+        label(1580,y+37,1790,0,color,here && e->mark ? (checked?"Убрать":"Добавить") : it->dir?"Папка":"Файл");
     }
+    snprintf(info,sizeof info,"%d / %d",e->count ? e->row+1 : 0,e->count);
+    label(1620,913,1800,0,ICE,info);
+    if(state.source_picker){
+        label(116,913,1610,0,AQUA, e->message[0] && strcmp(e->cwd,"/")?e->message:
+            !strcmp(e->cwd,"/")?"В корне подтверждение вернёт источник /user":"Откройте папку user. Выбор сбросит отметки категорий");
+        label(116,997,1800,0,WHITE,state.keyboard?"Enter  Открыть   /   F9  Выбрать текущую папку   /   F5  Отмена":"X  Открыть   /   OPTIONS  Выбрать текущую папку   /   Треугольник  Отмена");
+        return;
+    }
+    label(116,913,1610,0,AQUA,e->message[0] ? e->message : state.keyboard ? "Enter  Открыть   /   Пробел  Отметить   /   Esc  Назад" :
+          e->mark ? "X  Отметить   /   Вправо  Открыть папку" : "X  Открыть   /   Влево + X  Добавить или убрать");
+    box(116,936,1688,1,ICE,112);
+    label(116,997,1800,0,WHITE,state.keyboard ? "Ctrl+A  Выбрать всё    /    F5  Готово    /    F9  Просмотр выбранного    /    Esc  Назад" : "Квадрат   Выбрать всё     /     Круг   Назад     /     Треугольник   Готово     /     OPTIONS   Просмотр выбранного");
 }
 
-bool ui_init(void) {
-    memset(&g_state, 0, sizeof(g_state));
+static void format_bytes(char *out,size_t cap,uint64_t n){
+    if(n>=1073741824ULL) snprintf(out,cap,"%.2f ГБ",n/1073741824.);
+    else if(n>=1048576ULL) snprintf(out,cap,"%.1f МБ",n/1048576.);
+    else if(n>=1024) snprintf(out,cap,"%.1f КБ",n/1024.);
+    else snprintf(out,cap,"%llu Б",(unsigned long long)n);
+}
 
-    g_video = sceVideoOutOpen(0xFF, 0, 0, NULL);
-    if (g_video < 0) {
-        return false;
+#define STBI_ONLY_PNG
+#define STBI_NO_STDIO
+#define STBI_NO_LINEAR
+#define STBI_NO_HDR
+#define STBI_NO_SIMD
+#define STBI_ASSERT(x) ((void)0)
+#define STB_IMAGE_IMPLEMENTATION
+#include <stb/stb_image.h>
+#include "fs_utils.h"
+#include <sys/stat.h>
+
+#define EDGE 52
+typedef struct { char id[10],root[256]; bool loaded; uint32_t pixels[EDGE*EDGE]; } Thumb;
+static Thumb covers[24];
+static unsigned victim;
+static bool load_cover(Thumb *t,const char *root){
+    char file[512];
+    if(*root) snprintf(file,sizeof file,"%s/user/appmeta/%s/icon0.png",root,t->id);
+    else snprintf(file,sizeof file,"%s/appmeta/%s/icon0.png",user_source(),t->id);
+    struct stat st;
+    if(readable_info(file,&st) || !S_ISREG(st.st_mode) || st.st_size<33 || st.st_size>2097152) return false;
+    FILE *f=fopen(file,"rb");
+    if(!f) return false;
+    int len=(int)st.st_size,w,h,c;
+    unsigned char *buf=malloc(len);
+    bool ok=buf && fread(buf,1,len,f)==(size_t)len;
+    fclose(f);
+    unsigned char *rgba=NULL;
+    if(ok && stbi_info_from_memory(buf,len,&w,&h,&c) && w>0 && h>0 && w<=1024 && h<=1024)
+        rgba=stbi_load_from_memory(buf,len,&w,&h,&c,4);
+    free(buf);
+    if(!rgba) return false;
+    for(int y=0;y<EDGE;y++) for(int x=0;x<EDGE;x++){
+        unsigned char *p=rgba+4*((y*h/EDGE)*w+x*w/EDGE);
+        t->pixels[y*EDGE+x]=mix(INK,((unsigned)p[0]<<16)|(p[1]<<8)|p[2],p[3]+(p[3]==255));
     }
-
-    int64_t phys_addr = 0;
-    size_t total_size = FB_SIZE * 2;
-    if (sceKernelAllocateDirectMemory(0, 0x100000000LL, total_size, 0x200000, 0, &phys_addr) < 0) {
-        sceVideoOutClose(g_video);
-        g_video = -1;
-        return false;
+    stbi_image_free(rgba);
+    return true;
+}
+static void cover(int x,int y,const char *key,const char *root){
+    const char *id=NULL;
+    for(const char *p=key;p && *p;){
+        size_t n=strcspn(p,"/");
+        if(n==9 && strspn(p,"ABCDEFGHIJKLMNOPQRSTUVWXYZ")==4 && strspn(p+4,"0123456789")==5){id=p;break;}
+        p=p[n]?p+n+1:NULL;
     }
-
-    void *virt_addr = NULL;
-    if (sceKernelMapDirectMemory(&virt_addr, total_size, 0x33, 0, phys_addr, 0x200000) < 0) {
-        sceVideoOutClose(g_video);
-        g_video = -1;
-        return false;
+    const char *cache_key=*root?root:user_source();
+    Thumb *t=NULL;
+    if(id){
+        for(int i=0;i<24;i++) if(!strncmp(covers[i].id,id,9) && !strcmp(covers[i].root,cache_key)){t=&covers[i];break;}
+        if(!t){
+            t=&covers[victim++%24];
+            memcpy(t->id,id,9); t->id[9]=0;
+            snprintf(t->root,sizeof t->root,"%s",cache_key);
+            t->loaded=load_cover(t,root) || (*root && load_cover(t,""));
+        }
     }
-
-    g_buffers[0] = (uint32_t *)virt_addr;
-    g_buffers[1] = (uint32_t *)((uint8_t *)virt_addr + FB_SIZE);
-    memset(virt_addr, 0, total_size);
-
-    SceVideoOutBufferAttribute attr;
-    memset(&attr, 0, sizeof(attr));
-    sceVideoOutSetBufferAttribute(&attr, 0x80000000, 1, 0, FB_WIDTH, FB_HEIGHT, FB_PITCH);
-
-    void *buf_ptrs[2] = { g_buffers[0], g_buffers[1] };
-    if (sceVideoOutRegisterBuffers(g_video, 0, buf_ptrs, 2, &attr) < 0) {
-        sceVideoOutClose(g_video);
-        g_video = -1;
-        return false;
+    if(t && t->loaded){
+        for(int j=0;j<EDGE;j++) memcpy(&screen[y+j][x],t->pixels+j*EDGE,EDGE*sizeof(uint32_t));
+    }else{
+        box(x,y,EDGE,EDGE,0xff1054a7,256);
+        box(x+10,y+16,31,23,ICE,256);
+        box(x+10,y+12,14,6,ICE,256);
     }
+}
+static void draw_preview(void){
+    char buf[256],sz[48];
+    format_bytes(sz,sizeof sz,view.bytes);
+    label(116,234,1200,2,WHITE,state.archived?"Предпросмотр архива":"Файлы будущей копии");
+    snprintf(buf,sizeof buf,"%u файлов   /   %s",view.total,sz);
+    label(1200,232,1800,1,AQUA,buf);
+    int start=(state.cursor/8)*8;
+    for(int i=start;i<view.count && i<start+8;i++){
+        int y=267+(i-start)*72;
+        bool on=i==state.cursor;
+        ViewFile *f=&view.rows[i];
+        box(116,y,1688,68,on?WHITE:0xff00133f,on?254:140);
+        cover(133,y+8,f->path,view.root);
+        const char *name=strrchr(f->path,'/');
+        label(209,y+44,1470,0,on?INK:WHITE,f->path);
+        format_bytes(sz,sizeof sz,f->bytes);
+        label(1510,y+44,1780,0,on?INK:ICE,sz);
+        if(on) label(116,879,1070,0,WHITE,name?name+1:f->path);
+    }
+    snprintf(buf,sizeof buf,"Страница %d / %d",view.count?start/8+1:0,(view.count+7)/8);
+    label(1430,879,1800,0,ICE,buf);
+    const char *hint=state.archived?"Перенос архива не применяет данные к системе":"Пути внутри архива. Вправо и влево меняют страницу";
+    if(view.total>(unsigned)view.count) hint="Список сокращён. Итоговый размер учитывает все файлы";
+    if(state.archived && view.legacy) hint="Архив V2 без исходной SHA-256. Полнота данных неизвестна";
+    if(!state.preview_ok) hint="Сбой проверки архива. Перенос недоступен";
+    label(116,926,1790,0,AQUA,hint);
+    const char *action=state.archived?(state.menu_index==IMPORT_USB?"Скопировать архив на PS4":"Скопировать архив на USB"):"К сводке";
+    if(state.archived && !state.usb_path[0]) action="Закрыть";
+    snprintf(buf,sizeof buf,"%s  %s     /     Вверх и вниз  Выбор     /     Влево и вправо  Страницы     /     %s  Назад",
+             state.keyboard?"Enter":"X",state.preview_ok?action:"Закрыть",state.keyboard?"Esc":"Круг");
+    label(116,997,1790,0,WHITE,buf);
+}
 
-    g_ui_ready = true;
+static void draw_categories(void) {
+    static const char *names[CATEGORY_COUNT]={
+        "Игры и приложения","Сохранённые данные","Снимки и видеоклипы","Настройки профиля",
+        "Дополнения (DLC)","Трофеи","Базы приложений","Свои файлы и папки"
+    };
+    static const char *details[CATEGORY_COUNT]={
+        "Игры, обновления и описания","Сохранения и их метаданные","Материалы галереи PS4",
+        "Папки settings и theme, если доступны","Дополнения и их метаданные",
+        "Доступные папки trophy","Справочные копии баз данных","Выбор через проводник"
+    };
+    bool review=state.reviewing;
+    unsigned count=0;
+    char buf[192],size[48];
+    if(state.picking){
+        int n=state.item_rows, start=(state.row/8)*8;
+        label(116,242,1350,2,WHITE,names[state.category]);
+        if(n<0){label(116,410,1780,1,AQUA,"Поиск данных...");return;}
+        snprintf(buf,sizeof buf,"Отмечено  %d / %d",item_total(),n);
+        label(1390,238,1800,1,AQUA,buf);
+        if(!n){
+            label(116,410,1780,1,WHITE,"Нет доступных данных в этой категории");
+            label(116,477,1780,0,ICE,source_report());
+            for(int j=0;j<4;j++) label(116,553+j*58,1780,0,AQUA,scan_message(j));
+        }
+        for(int i=start;i<n && i<start+8;i++){
+            int y=281+(i-start)*76;
+            bool focus=i==state.row;
+            uint32_t ink=focus?INK:WHITE;
+            box(116,y,1688,71,focus?WHITE:0xff00133f,focus?252:135);
+            if(!item_info_only(i)) box(146,y+20,30,30,ink,256);
+            if(!item_info_only(i)) box(149,y+23,24,24,focus?WHITE:INK,256);
+            if(item_marked(i)){
+                line(152,y+35,158,y+41,2,focus?INK:AQUA);
+                line(158,y+41,170,y+28,2,focus?INK:AQUA);
+            }
+            const char *key=item_key(i),*title=item_title(i);
+            bool patch=state.category==GAMES && !strncmp(key,"patch/",6);
+            const char *id=patch?key+6:key;
+            cover(201,y+9,key,"");
+            label(274,y+46,1000,1,ink,*title?title:id);
+            snprintf(buf,sizeof buf,"%s%s",item_info_only(i)?"Только описание  ":patch?"Обновление  ":state.category==GAMES?"Игра  ":"",id);
+            if(*title || item_info_only(i) || state.category==GAMES) label(1030,y+44,1780,0,focus?INK:ICE,buf);
+        }
+        if(n){
+            snprintf(buf,sizeof buf,"Страница %d / %d",start/8+1,(n+7)/8);
+            label(116,924,600,0,ICE,buf);
+        }
+        label(630,924,1790,0,0xffffda9f,state.status[0]?state.status:n && item_partial()?(*scan_message(0)?scan_message(0):"Список неполный"):"");
+        if(!n){
+            label(116,835,1780,0,ICE,"Вправо  /  Выбрать доступную папку с данными. Это не меняет права доступа.");
+            label(116,997,1800,0,WHITE,state.keyboard?"Enter  Проводник    /    Вправо  Источник    /    F5  Повторить    /    Esc  Назад":"X  Проводник    /    Вправо  Источник    /    Треугольник  Повторить    /    Круг  Назад");return;
+        }
+        label(116,997,1800,0,WHITE,state.keyboard?
+              "Enter  Отметить    /    F2  Все или снять    /    Вправо  Источник    /    F9  Применить    /    Esc  Отмена":
+              "X  Отметить    /    Квадрат  Все или снять    /    Вправо  Источник    /    OPTIONS  Применить    /    Круг  Отмена");
+        return;
+    }
+    label(116,242,1790,2,WHITE,review ? "Предпросмотр копии" : "Создать резервную копию");
+    for(int i=0;i<CATEGORY_COUNT;i++){
+        int y=285+i*69;
+        bool on=(state.mask&CATEGORY(i))!=0;
+        bool missing=state.unavailable&CATEGORY(i);
+        bool focus=state.category==i;
+        if(on) count++;
+        uint32_t ink=focus?INK:WHITE;
+        box(116,y,1040,64,focus?WHITE:0xff00133f,focus?252:125);
+        box(146,y+17,30,30,ink,256);
+        box(149,y+20,24,24,focus?WHITE:INK,256);
+        if(on){
+            line(152,y+32,158,y+38,2,focus?INK:AQUA);
+            line(158,y+38,170,y+25,2,focus?INK:AQUA);
+        }
+        label(209,y+43,856,1,ink,names[i]);
+        buf[0]=0;
+        if(review && on){
+            if(state.calculating && i>=state.category) snprintf(buf,sizeof buf,"...");
+            else if(missing) snprintf(buf,sizeof buf,"Нет данных");
+            else if(state.partial_mask&CATEGORY(i)){
+                format_bytes(size,sizeof size,state.sizes[i]);
+                snprintf(buf,sizeof buf,"Часть   %s",size);
+            }
+            else {
+                format_bytes(size,sizeof size,state.sizes[i]);
+                snprintf(buf,sizeof buf,"%u шт.   %s",state.files[i],size);
+            }
+        } else if(!review && i==EXTRA) snprintf(buf,sizeof buf,"Путей: %d",explorer.picked);
+        else if(!review && filter_count(i)) snprintf(buf,sizeof buf,"Выбор: %d",filter_count(i));
+        label(858,y+41,1140,0,focus?INK:(missing && review?0xffffcf87:ICE),buf);
+    }
+    box(1200,285,604,547,0xff00133f,160);
+    label(1240,353,1780,1,WHITE,review?"Итого":"Состав копии");
+    snprintf(buf,sizeof buf,"Категорий выбрано: %u",count);
+    label(1240,413,1780,0,ICE,buf);
+    if(review) {
+        format_bytes(size,sizeof size,state.sum);
+        label(1240,491,1770,2,AQUA,state.calculating?"Подсчёт...":size);
+    } else {
+        label(1240,478,1770,0,AQUA,state.category<CATEGORY_COUNT?details[state.category]:"Проверить размер и доступность");
+        if(state.category<CATEGORY_COUNT) label(1240,520,1780,0,ICE,state.keyboard?"Enter  /  Открыть список":"X  /  Открыть список");
+    }
+    box(1240,561,520,1,ICE,85);
+    label(1240,616,1770,0,ICE,"Локальный диск");
+    label(1240,669,1770,1,WHITE,"/data/PS4BACKUP/");
+    format_bytes(size,sizeof size,state.disk_free_bytes);
+    snprintf(buf,sizeof buf,"Свободно: %s",review ? (state.review_space_unknown?"нет данных":size) : (state.disk_free_bytes?size:"нет данных"));
+    label(1240,726,1770,0,ICE,buf);
+    label(1240,786,1780,0,ICE,review?"Размер указан без запаса 1 ГБ":user_source());
+    bool active=state.category==CATEGORY_COUNT;
+    box(116,849,1040,64,active?WHITE:INK,active?254:210);
+    const char *next=!review?"Далее":state.calculating?"Проверка...":
+        !(state.mask & ~state.unavailable)?"Открыть проводник":state.unavailable?"Убрать недоступные категории":"Создать копию";
+    label(158,892,1120,1,active?INK:WHITE,next);
+    if(state.status[0]) label(1190,889,1805,0,0xffffda9f,state.status);
+    box(116,936,1688,1,ICE,112);
+    const char *help=state.keyboard ?
+        "Enter  Открыть    /    F2  Все или снять    /    F5  Быстрая    /    Влево  Отметка    /    F9  Далее    /    Esc  Назад":
+        "X  Открыть    /    Квадрат  Все или снять    /    Треугольник  Быстрая    /    Влево  Отметка    /    OPTIONS  Далее    /    Круг  Назад";
+    if(review) help=state.keyboard?"Вправо  Файлы    /    Enter  Продолжить    /    Esc  Изменить выбор":"Вправо  Файлы    /    X  Продолжить    /    Круг  Изменить выбор";
+    label(116,997,1800,0,WHITE,state.calculating?"Идёт проверка выбранных данных":help);
+}
+
+static void compose(void) {
+    memcpy(screen,backdrop,sizeof(screen));
+    layers(143,102,AQUA);
+    label(200,114,965,1,WHITE,"PS4 Custom Backup");
+    label(542,112,800,0,ICE,"01.17");
+    if (state.active_user_name[0]) label(1020,112,1430,0,ICE,state.active_user_name);
+    bool connected = state.usb_path[0] != 0;
+    dot(1517,103,7,connected ? 0xff5dffd7 : 0xffffcd83);
+    label(1540,112,1810,0,WHITE,connected ? "USB подключён" : "USB не найден");
+    if (!explorer.open && !state.choosing) label(1440,235,1800,0,state.db_readable ? AQUA : ICE,state.db_readable ? "app.db: чтение есть" : "app.db: нет чтения");
+    box(116,153,1688,1,ICE,112);
+    if(state.preview){ draw_preview(); return; }
+    if(explorer.open){ draw_explorer(); return; }
+    if(state.result_open && (state.backup_result==BACKUP_NO_INPUT ||
+                             state.backup_result==BACKUP_SELECT_SMALL ||
+                             state.backup_result==BACKUP_CONFIRM_SPACE)){
+        bool confirm=state.backup_result==BACKUP_CONFIRM_SPACE;
+        bool empty=state.backup_result==BACKUP_NO_INPUT;
+        box(116,298,1688,486,0xff00133f,165);
+        label(175,420,1730,2,confirm ? 0xffffce87:AQUA,empty ?
+            "Выберите данные для копии":"Свободное место неизвестно");
+        label(176,510,1740,1,WHITE,state.status);
+        label(176,604,1740,0,ICE,confirm ?
+            "Убедитесь, что на диске есть место. Резерв 1 ГБ проверить не удалось." :
+            "Откройте /data и отметьте файлы. Содержимое папки бэкапов исключено.");
+        label(176,686,1740,0,ICE,confirm ?
+            "Создать небольшую копию в /data/PS4BACKUP/?" :
+            state.keyboard ? "Пробел  Отметить     /     F9  Копировать" : "Влево + X  Отметить     /     OPTIONS  Копировать");
+        box(116,936,1688,1,ICE,112);
+        label(116,997,1800,0,WHITE,confirm ?
+            (state.keyboard ? "F9  Подтвердить      /      Esc  Отмена" : "OPTIONS  Подтвердить      /      Круг  Отмена") :
+            (state.keyboard ? "Enter  Выбрать файлы      /      Esc  Назад      /      F2  Журнал" :
+                              "X  Выбрать файлы      /      Круг  Назад      /      Квадрат  Журнал"));
+        return;
+    }
+    if(state.result_open){
+        box(116,298,1688,486,0xff00133f,165);
+        label(175,420,1730,2,(state.failed || state.partial) ? 0xffffce87:AQUA,
+              state.failed ? "Копия не создана":state.partial ? "Копия неполная":"Копия создана");
+        label(176,524,1740,1,WHITE,state.status);
+        label(176,634,1740,0,ICE,state.failed ?
+              "Проверьте журнал. Выберите отдельный файл в проводнике." :
+              state.partial ? "Не все файлы доступны. Подробности в журнале." : "Для переноса на флешку откройте С PS4 на USB.");
+        label(176,711,1740,0,ICE,"/data/PS4BACKUP/");
+        box(116,936,1688,1,ICE,112);
+        label(116,997,1790,0,WHITE,state.keyboard ? "Enter  Продолжить      /      Esc  Назад      /      F2  Журнал" : "X  Продолжить       /       Круг  Назад       /       Квадрат  Журнал");
+        return;
+    }
+    if(state.choosing){ draw_categories(); return; }
+    label(114,245,1790,3,WHITE,"Резервное копирование");
+    menu();
+    panel();
+    if (state.pad_missing && !state.keyboard && !state.status[0]) label(116,915,1788,0,0xffffd6a0,"Используйте клавиатуру или DualShock 4");
+    else if (state.status[0]) label(116,915,1788,0,state.failed ? 0xffffd6a0 : AQUA,state.status);
+    else if (!state.busy && state.menu_index == CREATE) {
+        char summary[160];
+        snprintf(summary,sizeof summary,"Влево   Проводник     /     Добавлено путей: %d",explorer.picked);
+        label(116,915,1788,0,AQUA,summary);
+    }
+    footer();
+}
+
+UiState *ui_get_state(void) { return &state; }
+
+void ui_add_log(const char *line_text) {
+    if (rows == LOG_ROWS) {
+        memmove(history,history+1,(LOG_ROWS-1)*sizeof(history[0]));
+        --rows;
+    }
+    snprintf(history[rows++],sizeof(history[0]),"%s",line_text);
+}
+
+void ui_set_progress(const char *task, const char *item, uint64_t done, uint64_t total) {
+    (void)task;
+    if (item) snprintf(state.current_item,sizeof(state.current_item),"%s",item);
+    state.bytes_done = done;
+    state.bytes_total = total;
     ui_render();
+}
+
+#ifndef UI_PREVIEW
+static int video = -1;
+static void *buffers[2];
+static int current;
+static int64_t frame;
+static off_t physical;
+static bool allocated;
+#define ALIGNMENT (2u * 1024u * 1024u)
+#define STRIDE ((sizeof(screen) + ALIGNMENT - 1) & ~(size_t)(ALIGNMENT - 1))
+
+static bool present(void) {
+    if (frame) {
+        OrbisVideoOutFlipStatus status = {0};
+        for (int i=0; i<250; ++i) {
+            if (sceVideoOutGetFlipStatus(video,&status) < 0) return false;
+            if (status.flipArg == frame) break;
+            sceKernelUsleep(1000);
+        }
+        if (status.flipArg != frame) return false;
+    }
+    memcpy(buffers[current],screen,sizeof(screen));
+    if (sceVideoOutSubmitFlip(video,current,ORBIS_VIDEO_OUT_FLIP_VSYNC,frame+1) < 0) return false;
+    ++frame;
+    current ^= 1;
     return true;
 }
 
 void ui_shutdown(void) {
-    if (g_video >= 0) {
-        sceVideoOutClose(g_video);
-        g_video = -1;
-    }
-    g_ui_ready = false;
+    if (video >= 0) sceVideoOutClose(video);
+    video = -1;
+    if (buffers[0]) sceKernelMunmap(buffers[0],2*STRIDE);
+    buffers[0] = buffers[1] = NULL;
+    if (allocated) sceKernelReleaseDirectMemory(physical,2*STRIDE);
+    allocated = false;
 }
 
-UiState *ui_get_state(void) {
-    return &g_state;
+bool ui_init(void) {
+    video = sceVideoOutOpen(ORBIS_VIDEO_USER_MAIN,ORBIS_VIDEO_OUT_BUS_MAIN,0,NULL);
+    if (video < 0) return false;
+    if (sceKernelAllocateDirectMemory(0,sceKernelGetDirectMemorySize(),2*STRIDE,
+                                      ALIGNMENT,3,&physical) < 0) goto fail;
+    allocated = true;
+    if (sceKernelMapDirectMemory(&buffers[0],2*STRIDE,0x33,0,physical,ALIGNMENT) < 0) goto fail;
+    buffers[1] = (uint8_t *)buffers[0]+STRIDE;
+    OrbisVideoOutBufferAttribute attr = {0};
+    sceVideoOutSetBufferAttribute(&attr,0x80000000,ORBIS_VIDEO_OUT_TILING_MODE_LINEAR,
+                                  ORBIS_VIDEO_OUT_ASPECT_RATIO_16_9,WIDTH,HEIGHT,WIDTH);
+    if (sceVideoOutRegisterBuffers(video,0,buffers,2,&attr) < 0) goto fail;
+    background();
+    compose();
+    if (present()) return true;
+fail:
+    ui_shutdown();
+    return false;
 }
-
-void ui_add_log(const char *line) {
-    if (g_log_count < LOG_LINES) {
-        snprintf(g_logs[g_log_count++], LOG_LEN, "%s", line);
-    } else {
-        for (int i = 1; i < LOG_LINES; i++) {
-            memcpy(g_logs[i - 1], g_logs[i], LOG_LEN);
-        }
-        snprintf(g_logs[LOG_LINES - 1], LOG_LEN, "%s", line);
-    }
-    if (g_ui_ready) {
-        ui_render();
-    }
-}
-
-void ui_set_progress(const char *task, const char *item, uint64_t done, uint64_t total) {
-    if (task) snprintf(g_state.task_title, sizeof(g_state.task_title), "%s", task);
-    if (item) snprintf(g_state.current_item, sizeof(g_state.current_item), "%s", item);
-    g_state.bytes_done = done;
-    g_state.bytes_total = total;
-    if (g_ui_ready) {
-        ui_render();
-    }
-}
-
 void ui_render(void) {
-    if (!g_ui_ready || !g_buffers[g_cur_buf]) return;
-
-    uint32_t *fb = g_buffers[g_cur_buf];
-
-    // Background: Deep PlayStation Navy
-    fill_rect(fb, 0, 0, FB_WIDTH, FB_HEIGHT, 0xFF0B132B);
-    // Header bar
-    fill_rect(fb, 0, 0, FB_WIDTH, 110, 0xFF1C2541);
-    fill_rect(fb, 0, 108, FB_WIDTH, 4, 0xFF00A8E8);
-
-    draw_text(fb, 60, 28, "PS4 NON-DESTRUCTIVE BACKUP MANAGER (PKG_BACKUP)", 3, 0xFFFFFFFF);
-
-    char info_line[256];
-    snprintf(info_line, sizeof(info_line),
-             "USB: %s (Free: %.2f GB)  |  HDD /user Free: %.2f GB  |  Active Profile: %s (%s)",
-             g_state.usb_path[0] ? g_state.usb_path : "NOT FOUND",
-             (double)g_state.usb_free_bytes / (1024.0 * 1024.0 * 1024.0),
-             (double)g_state.hdd_free_bytes / (1024.0 * 1024.0 * 1024.0),
-             g_state.active_user_name[0] ? g_state.active_user_name : "Unknown",
-             g_state.active_user_id[0] ? g_state.active_user_id : "00000000");
-    draw_text(fb, 60, 72, info_line, 2, 0xFF90E0EF);
-
-    // Left Panel: Actions Menu
-    fill_rect(fb, 60, 140, 860, 440, 0xFF16213E);
-    draw_text(fb, 85, 160, "ACTIONS (D-PAD UP/DOWN, [X] SELECT, [O] EXIT)", 2, 0xFF00B4D8);
-
-    const char *menu_labels[MAX_MENU_ITEMS] = {
-        "1. Full Backup (Games + Patches + DLC + Saves + Media)",
-        "2. Quick Backup (Saves + Trophies + Licenses only)",
-        "3. Non-Destructive Restore (Merge All from Selected Slot)",
-        "4. Non-Destructive Restore (Saves & Trophies Only)",
-        "5. Switch Backup Slot on USB (D-Pad Left / Right)",
-        "6. Exit Application"
-    };
-
-    for (int i = 0; i < MAX_MENU_ITEMS; i++) {
-        int y = 215 + i * 54;
-        if (i == g_state.menu_index) {
-            fill_rect(fb, 80, y - 8, 820, 42, 0xFF0077B6);
-            draw_text(fb, 95, y, menu_labels[i], 2, 0xFFFFFFFF);
-        } else {
-            draw_text(fb, 95, y, menu_labels[i], 2, 0xFFCBD5E1);
-        }
-    }
-
-    // Right Panel: Selected Backup Slot & Safe-Merge Rules
-    fill_rect(fb, 960, 140, 900, 440, 0xFF16213E);
-    draw_text(fb, 985, 160, "SELECTED RESTORE SLOT (/PS4/EXPORT/BACKUP/)", 2, 0xFF00B4D8);
-
-    char slot_info[128];
-    if (g_state.backup_slot_count > 0 && g_state.selected_slot < g_state.backup_slot_count) {
-        snprintf(slot_info, sizeof(slot_info), "<  %s  >  (%d of %d)",
-                 g_state.backup_slots[g_state.selected_slot],
-                 g_state.selected_slot + 1,
-                 g_state.backup_slot_count);
-        fill_rect(fb, 985, 205, 850, 48, 0xFF1D3557);
-        draw_text(fb, 1005, 220, slot_info, 2, 0xFF80ED99);
-    } else {
-        fill_rect(fb, 985, 205, 850, 48, 0xFF2B2D42);
-        draw_text(fb, 1005, 220, "No backups found on USB yet", 2, 0xFFFFB703);
-    }
-
-    draw_text(fb, 985, 285, "NON-DESTRUCTIVE ENGINE GUARANTEES:", 2, 0xFF90E0EF);
-    draw_text(fb, 985, 325, "- Existing games & app.db entries are NEVER wiped", 2, 0xFFE2E8F0);
-    draw_text(fb, 985, 360, "- Existing saves backed up as .bak before merge", 2, 0xFFE2E8F0);
-    draw_text(fb, 985, 395, "- Auto-remaps saves to current active User ID", 2, 0xFFE2E8F0);
-    draw_text(fb, 985, 430, "- Auto-splits >4GB PKGs for FAT32 USB compatibility", 2, 0xFFE2E8F0);
-    draw_text(fb, 985, 465, "- Registers restored PKGs via AppInstUtil API", 2, 0xFFE2E8F0);
-
-    // Progress Bar Panel
-    fill_rect(fb, 60, 600, 1800, 110, 0xFF16213E);
-    draw_text(fb, 85, 615, g_state.busy ? g_state.task_title : "STATUS: IDLE (READY)", 2, 0xFF00B4D8);
-    draw_text(fb, 85, 645, g_state.current_item[0] ? g_state.current_item : "Waiting for user selection...", 2, 0xFFE2E8F0);
-
-    fill_rect(fb, 85, 675, 1750, 22, 0xFF0B132B);
-    if (g_state.bytes_total > 0) {
-        double ratio = (double)g_state.bytes_done / (double)g_state.bytes_total;
-        if (ratio > 1.0) ratio = 1.0;
-        int bar_w = (int)(1750.0 * ratio);
-        fill_rect(fb, 85, 675, bar_w, 22, 0xFF06D6A0);
-    }
-
-    // Bottom Panel: Live Activity Log
-    fill_rect(fb, 60, 730, 1800, 310, 0xFF0D1B2A);
-    draw_text(fb, 85, 745, "ACTIVITY LOG:", 2, 0xFF00B4D8);
-    for (int i = 0; i < g_log_count; i++) {
-        draw_text(fb, 85, 775 + i * 18, g_logs[i], 2, 0xFFCBD5E1);
-    }
-
-    sceVideoOutSubmitFlip(g_video, g_cur_buf, 1, 0);
-    g_cur_buf = 1 - g_cur_buf;
+    if (video < 0) return;
+    compose();
+    if (!present()) ui_add_log("VideoOut: ошибка обновления кадра");
 }
+#endif

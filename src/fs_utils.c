@@ -1,3 +1,4 @@
+#include "integrity.h"
 #include "fs_utils.h"
 #include "logger.h"
 #include "ui_fb.h"
@@ -7,36 +8,127 @@
 #include <unistd.h>
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <time.h>
 #include <sys/stat.h>
-#include <sys/mount.h>
+
+#include <sys/statfs.h>
 
 #define COPY_BUF_SIZE (4 * 1024 * 1024) // 4 MB I/O buffer
 
+// Query the object actually opened, without following a final symlink.
+int readable_info(const char *path, struct stat *info) {
+    int fd = open(path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW);
+    if (fd < 0) return -1;
+    int result = fstat(fd, info);
+    int saved = errno;
+    close(fd);
+    if (result) errno = saved;
+    return result;
+}
+
+const char *error_name(int code) {
+    switch (code) {
+        case EPERM: return "EPERM";
+        case EACCES: return "EACCES";
+        case ENOENT: return "ENOENT";
+        case EROFS: return "EROFS";
+        case ENOSPC: return "ENOSPC";
+        case ENOTDIR: return "ENOTDIR";
+        case ELOOP: return "ELOOP";
+        case ENOSYS: return "ENOSYS";
+        default: return "errno";
+    }
+}
+
+static const char *step = "";
+const char *storage_step(void) { return step; }
+
+bool prepare_storage(void) {
+    step = "open";
+    int fd = open(BACKUP_DIR, O_DIRECTORY | O_RDONLY | O_NOFOLLOW);
+    if (fd < 0 && errno == ENOENT) {
+        step = "mkdir";
+        if (mkdir_p(BACKUP_DIR,0700)) return false;
+        step = "open";
+        fd = open(BACKUP_DIR, O_DIRECTORY | O_RDONLY | O_NOFOLLOW);
+    }
+    if (fd < 0) return false;
+    step = "close dir";
+    if (close(fd)) return false;
+    char probe[] = BACKUP_DIR "/.test-XXXXXX";
+    step = "mkstemp";
+    fd = mkstemp(probe);
+    if (fd < 0) return false;
+    step = "write";
+    ssize_t n = write(fd,"1",1);
+    int failure = n < 0 ? errno : n == 1 ? 0 : EIO;
+    if (close(fd) && !failure) { step="close"; failure=errno; }
+    if (unlink(probe) && !failure) { step="unlink"; failure=errno; }
+    if (failure) { errno=failure; return false; }
+    step = "OK";
+    return true;
+}
+
+bool can_read_db(void) {
+    FILE *db = fopen("/system_data/priv/mms/app.db", "rb");
+    if (!db) return false;
+    bool ok = fgetc(db) != EOF;
+    fclose(db);
+    return ok;
+}
+
 bool find_usb_mount(char *out_path, size_t max_len) {
-    char candidate[64];
-    struct stat st;
+    if (!max_len) return false;
+    out_path[0] = 0;
     for (int i = 0; i < 8; i++) {
+        char candidate[64];
         snprintf(candidate, sizeof(candidate), "/mnt/usb%d", i);
-        if (stat(candidate, &st) == 0 && S_ISDIR(st.st_mode)) {
-            char probe[96];
-            snprintf(probe, sizeof(probe), "%s/.pkg_backup_probe", candidate);
-            FILE *f = fopen(probe, "w");
-            if (f) {
-                fclose(f);
-                unlink(probe);
-                snprintf(out_path, max_len, "%s", candidate);
-                return true;
-            }
-        }
+        DIR *dir = opendir(candidate);
+        if (!dir) continue;
+        closedir(dir);
+        snprintf(out_path, max_len, "%s", candidate);
+        return true;
     }
     return false;
 }
 
 uint64_t get_free_space(const char *mount_path) {
-    struct statfs st;
-    if (statfs(mount_path, &st) != 0) return 0;
-    return (uint64_t)st.f_bavail * (uint64_t)st.f_bsize;
+    struct statfs st = {0};
+    errno=0;
+    if (statfs(mount_path,&st)) {
+        int failure=errno ? errno : EIO;
+        // A parent is usable only if both paths refer to the same device.
+        char parent[1024];
+        if(strlen(mount_path)>=sizeof parent){ errno=ENAMETOOLONG; return 0; }
+        strcpy(parent,mount_path);
+        char *slash=strrchr(parent,'/');
+        if(!slash || slash==parent){errno=failure;return 0;}
+        *slash=0;
+        struct stat target,base;
+        if(readable_info(mount_path,&target) || readable_info(parent,&base) ||
+           !target.st_dev || target.st_dev!=base.st_dev || statfs(parent,&st)){
+            errno=failure;
+            return 0;
+        }
+    }
+    if(!st.f_bsize){errno=EIO;return 0;}
+    if(st.f_bavail<=0){errno=0;return 0;}
+    if((uint64_t)st.f_bavail>UINT64_MAX/st.f_bsize){errno=EOVERFLOW;return 0;}
+    errno=0;
+    return (uint64_t)st.f_bavail * st.f_bsize;
+}
+
+static int ensure_dir(const char *path, int mode) {
+    struct stat st;
+    if (readable_info(path, &st)) {
+        if (errno != ENOENT) return -1;
+        if (!mkdir(path, mode)) return 0;
+        if (errno != EEXIST || readable_info(path, &st)) return -1;
+    }
+    if (S_ISDIR(st.st_mode)) return 0;
+    errno = ENOTDIR;
+    return -1;
 }
 
 int mkdir_p(const char *path, int mode) {
@@ -44,6 +136,7 @@ int mkdir_p(const char *path, int mode) {
     char *p = NULL;
     size_t len;
 
+    if (strlen(path)>=sizeof tmp) { errno=ENAMETOOLONG; return -1; }
     snprintf(tmp, sizeof(tmp), "%s", path);
     len = strlen(tmp);
     if (len == 0) return -1;
@@ -52,13 +145,13 @@ int mkdir_p(const char *path, int mode) {
     for (p = tmp + 1; *p; p++) {
         if (*p == '/') {
             *p = '\0';
-            if (mkdir(tmp, mode) != 0 && errno != EEXIST) {
+            if (ensure_dir(tmp, mode) != 0) {
                 return -1;
             }
             *p = '/';
         }
     }
-    if (mkdir(tmp, mode) != 0 && errno != EEXIST) {
+    if (ensure_dir(tmp, mode) != 0) {
         return -1;
     }
     return 0;
@@ -66,12 +159,12 @@ int mkdir_p(const char *path, int mode) {
 
 bool path_exists(const char *path) {
     struct stat st;
-    return (stat(path, &st) == 0);
+    return readable_info(path, &st) == 0;
 }
 
 uint64_t get_file_size(const char *path) {
     struct stat st;
-    if (stat(path, &st) != 0) return 0;
+    if (readable_info(path, &st) != 0) return 0;
     return (uint64_t)st.st_size;
 }
 
@@ -88,8 +181,8 @@ uint64_t get_dir_size(const char *path) {
         if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0)
             continue;
 
-        snprintf(full_path, sizeof(full_path), "%s/%s", path, entry->d_name);
-        if (lstat(full_path, &st) == 0) {
+        if(snprintf(full_path,sizeof full_path,"%s/%s",path,entry->d_name)>=(int)sizeof full_path) continue;
+        if (readable_info(full_path, &st) == 0) {
             if (S_ISDIR(st.st_mode)) {
                 total += get_dir_size(full_path);
             } else if (S_ISREG(st.st_mode)) {
@@ -113,15 +206,27 @@ static void preserve_existing_file(const char *dst) {
 
 int copy_file_split_aware(const char *src, const char *dst, bool backup_existing,
                           uint64_t *global_done, uint64_t global_total) {
-    uint64_t src_size = get_file_size(src);
-    FILE *in = fopen(src, "rb");
+    int input = open(src,O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+    struct stat info;
+    if (input < 0 || fstat(input,&info) || !S_ISREG(info.st_mode) || info.st_size < 0) {
+        int error=errno;
+        if (input>=0) close(input);
+        log_msg("Чтение: %s (%d) %s",error_name(error),error,src);
+        return -1;
+    }
+    uint64_t src_size = info.st_size;
+    FILE *in = fdopen(input, "rb");
     if (!in) {
+        close(input);
         log_msg("ERR: Cannot open src %s (errno=%d)", src, errno);
         return -1;
     }
 
-    uint8_t *buf = (uint8_t *)malloc(COPY_BUF_SIZE);
+    size_t buf_size=COPY_BUF_SIZE;
+    uint8_t *buf=NULL;
+    while(!(buf=malloc(buf_size)) && buf_size>65536) buf_size/=2;
     if (!buf) {
+        log_msg("Недостаточно памяти для буфера");
         fclose(in);
         return -2;
     }
@@ -146,14 +251,24 @@ int copy_file_split_aware(const char *src, const char *dst, bool backup_existing
         return -1;
     }
 
+    Sha256 part;sha_init(&part);
     size_t n;
     int err = 0;
     uint64_t since_ui = 0;
 
-    while ((n = fread(buf, 1, COPY_BUF_SIZE, in)) > 0) {
+    uint64_t copied=0;
+    while ((n = fread(buf, 1, buf_size, in)) > 0) {
+        if(n > src_size-copied){err=-3;break;}
+        copied+=n;
         if (need_split && (part_written + n > FAT32_SPLIT_CHUNK_SIZE)) {
-            fflush(out);
-            fclose(out);
+            if (fclose(out) != 0) {
+                out = NULL;
+                err = -3;
+                break;
+            }
+            out=NULL;
+            if(!tree_record(current_dst,&part)){err=-3;break;}
+            sha_init(&part);
             part_idx++;
             part_written = 0;
             snprintf(current_dst, sizeof(current_dst), "%s.part%03d", dst, part_idx);
@@ -171,6 +286,7 @@ int copy_file_split_aware(const char *src, const char *dst, bool backup_existing
             break;
         }
 
+        sha_add(&part,buf,n);
         part_written += n;
         if (global_done) *global_done += n;
         since_ui += n;
@@ -182,11 +298,11 @@ int copy_file_split_aware(const char *src, const char *dst, bool backup_existing
         }
     }
 
+    if (ferror(in) || copied!=src_size) err = -3;
     free(buf);
-    if (out) {
-        fflush(out);
-        fclose(out);
-    }
+    if (out && fclose(out) != 0) err = -3;
+    if (!err && !tree_record(current_dst,&part))err=-3;
+    if (err) log_msg("Ошибка копирования (%d): %s",errno,src);
     fclose(in);
     return err;
 }
@@ -266,10 +382,12 @@ int copy_dir_merge(const char *src_dir, const char *dst_dir, bool backup_existin
                    bool restore_mode, uint64_t *global_done, uint64_t global_total) {
     DIR *dir = opendir(src_dir);
     if (!dir) {
-        return 0; // Optional directory does not exist
+        log_msg("Нет доступа к %s (код %d)", src_dir, errno);
+        return -1;
     }
 
-    if (mkdir_p(dst_dir, 0777) != 0) {
+    if (mkdir_p(dst_dir, 0700) != 0) {
+        log_msg("mkdir (%d): %s",errno,dst_dir);
         closedir(dir);
         return -1;
     }
@@ -287,10 +405,19 @@ int copy_dir_merge(const char *src_dir, const char *dst_dir, bool backup_existin
             continue; // Handled automatically when .part000 is processed
         }
 
-        snprintf(src_path, sizeof(src_path), "%s/%s", src_dir, entry->d_name);
-        snprintf(dst_path, sizeof(dst_path), "%s/%s", dst_dir, entry->d_name);
+        if (snprintf(src_path,sizeof src_path,"%s/%s",src_dir,entry->d_name)>=(int)sizeof src_path ||
+            snprintf(dst_path,sizeof dst_path,"%s/%s",dst_dir,entry->d_name)>=(int)sizeof dst_path) {
+            log_msg("Слишком длинный путь: %s",entry->d_name);
+            closedir(dir);
+            return -1;
+        }
 
-        if (lstat(src_path, &st) != 0) continue;
+        if (readable_info(src_path, &st) != 0) {
+            if (errno==ELOOP) continue;
+            log_msg("Не удалось проверить %s (код %d)",src_path,errno);
+            closedir(dir);
+            return -1;
+        }
 
         if (S_ISDIR(st.st_mode)) {
             if (copy_dir_merge(src_path, dst_path, backup_existing, restore_mode, global_done, global_total) != 0) {

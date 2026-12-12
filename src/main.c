@@ -1,195 +1,508 @@
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <unistd.h>
-#include <stdbool.h>
-
-#include "../ps4-libjbc/jailbreak.h"
+#include "explorer.h"
 #include "logger.h"
 #include "fs_utils.h"
 #include "backup_engine.h"
 #include "ui_fb.h"
+#include <stdio.h>
+#include <errno.h>
+#include <string.h>
+#include <orbis/Pad.h>
+#include <orbis/UserService.h>
+#include <sched.h>
+#include <orbis/libkernel.h>
 
-typedef struct {
-    uint32_t buttons;
-    uint8_t leftStickX;
-    uint8_t leftStickY;
-    uint8_t rightStickX;
-    uint8_t rightStickY;
-    uint8_t l2;
-    uint8_t r2;
-    uint8_t padding[2];
-} ScePadData;
+#include <orbis/Keyboard.h>
+#include <orbis/Sysmodule.h>
 
-#define SCE_PAD_BUTTON_UP       0x00000010
-#define SCE_PAD_BUTTON_RIGHT    0x00000020
-#define SCE_PAD_BUTTON_DOWN     0x00000040
-#define SCE_PAD_BUTTON_LEFT     0x00000080
-#define SCE_PAD_BUTTON_TRIANGLE 0x00001000
-#define SCE_PAD_BUTTON_CIRCLE   0x00002000
-#define SCE_PAD_BUTTON_CROSS    0x00004000
-#define SCE_PAD_BUTTON_SQUARE   0x00008000
+static int keyboard=-1;
+static bool keyboard_ready;
+static OrbisKeyboardData last_keys;
 
-extern int sceUserServiceInitialize(void *params);
-extern int sceUserServiceGetInitialUser(int *userId);
-extern int scePadInit(void);
-extern int scePadOpen(int userId, int type, int index, void *param);
-extern int scePadReadState(int handle, ScePadData *data);
-extern int sceSystemServiceLoadExec(const char *path, const char *argv[]);
+static void keyboard_connect(void) {
+    int user;
+    if (keyboard_ready && keyboard<0 && !sceUserServiceGetInitialUser(&user))
+        keyboard=sceKeyboardOpen(user,0,0,NULL);
+}
 
-static void refresh_environment(UiState *st) {
-    if (find_usb_mount(st->usb_path, sizeof(st->usb_path))) {
-        st->usb_free_bytes = get_free_space(st->usb_path);
-        st->backup_slot_count = scan_usb_backups(st->usb_path, st->backup_slots, MAX_BACKUP_SLOTS);
-        if (st->selected_slot >= st->backup_slot_count) {
-            st->selected_slot = (st->backup_slot_count > 0) ? (st->backup_slot_count - 1) : 0;
+static void keyboard_init(void) {
+    int code=sceSysmoduleIsLoaded(ORBIS_SYSMODULE_KEYBOARD);
+    if(code!=0) code=sceSysmoduleLoadModule(ORBIS_SYSMODULE_KEYBOARD);
+    if(!code) code=sceKeyboardInit();
+    if(code){ log_msg("Keyboard: 0x%08X",(unsigned)code); return; }
+    keyboard_ready=true;
+    keyboard_connect();
+}
+
+static bool down(const OrbisKeyboardData *keys,uint16_t key) {
+    for(int i=0;i<keys->nkeys && i<32;i++)
+        if(keys->keycodes[i]==key) return true;
+    return false;
+}
+
+// Use USB HID usages. Only process new presses, including after a long copy.
+static uint32_t key_action(const OrbisKeyboardData *keys) {
+    uint32_t action=0;
+    for(int i=0;i<keys->nkeys && i<32 && !action;i++){
+        uint16_t key=keys->keycodes[i];
+        if(!key || down(&last_keys,key)) continue;
+        switch(key){
+        case 82: action=ORBIS_PAD_BUTTON_UP; break;
+        case 81: action=ORBIS_PAD_BUTTON_DOWN; break;
+        case 80: action=ORBIS_PAD_BUTTON_LEFT; break;
+        case 79: action=ORBIS_PAD_BUTTON_RIGHT; break;
+        case ORBIS_KEYBOARD_KEY_RETURN: case 88:
+            if(explorer.open) explorer.mark=false;
+            action=ORBIS_PAD_BUTTON_CROSS; break;
+        case ORBIS_KEYBOARD_KEY_ESCAPE: case ORBIS_KEYBOARD_KEY_BACKSPACE:
+            action=ORBIS_PAD_BUTTON_CIRCLE; break;
+        case 44:
+            action=explorer.open ? ORBIS_PAD_BUTTON_LEFT|ORBIS_PAD_BUTTON_CROSS : ORBIS_PAD_BUTTON_CROSS;
+            break;
+        case 4:
+            if(explorer.open && (keys->mods & (ORBIS_KEYBOARD_MOD_LEFT_CTRL|ORBIS_KEYBOARD_MOD_RIGHT_CTRL)))
+                action=ORBIS_PAD_BUTTON_SQUARE;
+            break;
+        case ORBIS_KEYBOARD_KEY_F2:
+            if(!explorer.open) action=ORBIS_PAD_BUTTON_SQUARE;
+            break;
+        case ORBIS_KEYBOARD_KEY_F5: action=ORBIS_PAD_BUTTON_TRIANGLE; break;
+        case ORBIS_KEYBOARD_KEY_F9:
+            action=ORBIS_PAD_BUTTON_OPTIONS;
+            break;
         }
-    } else {
-        st->usb_path[0] = '\0';
-        st->usb_free_bytes = 0;
-        st->backup_slot_count = 0;
+    }
+    last_keys=*keys;
+    return action;
+}
+
+static uint32_t keyboard_poll(unsigned ticks) {
+    if(keyboard<0 && ticks%180==179) keyboard_connect();
+    if(keyboard<0) return 0;
+    OrbisKeyboardData keys={0};
+    if(sceKeyboardReadState(keyboard,&keys)<0){
+        sceKeyboardClose(keyboard);
+        keyboard=-1;
+        memset(&last_keys,0,sizeof last_keys);
+        return 0;
+    }
+    return key_action(&keys);
+}
+
+static void list_slots(UiState *state) {
+    state->selected_slot = 0;
+    state->backup_slot_count = state->menu_index == IMPORT_USB
+        ? usb_slots(state->usb_path, state->backup_slots, MAX_BACKUP_SLOTS)
+        : scan_backups(BACKUP_DIR, state->backup_slots, MAX_BACKUP_SLOTS);
+}
+
+static void scan_drive(UiState *state) {
+    state->writable = prepare_storage();
+    if (!state->writable) {
+        int error=errno;
+        state->failed=true;
+        snprintf(state->status,sizeof state->status,BACKUP_DIR " / %s: %s (%d)",storage_step(),error_name(error),error);
+        log_msg("%s", state->status);
+    }
+    list_slots(state);
+    state->disk_free_bytes = get_free_space(BACKUP_DIR);
+}
+
+static void refresh(UiState *state) {
+    state->status[0] = 0;
+    state->failed = false;
+    find_usb_mount(state->usb_path, sizeof(state->usb_path));
+    scan_drive(state);
+    if (state->usb_path[0]) log_msg("USB: %s", state->usb_path);
+    if (state->writable) log_msg(BACKUP_DIR ": тест записи пройден");
+    if (state->writable && !state->disk_free_bytes) log_msg("statfs: свободное место не подтверждено");
+    state->db_readable = can_read_db();
+    const char *msg = state->db_readable ? "app.db: чтение доступно" : "app.db: чтение не подтверждено";
+    log_msg("%s", msg);
+    notify_ps4("PS4 Backup | %s", msg);
+}
+
+static void run_backup(UiState *state, bool only, bool confirmed) {
+    state->backup_result=0;
+    state->reviewing=false;
+    if(only) { state->mask=CATEGORY(EXTRA); state->mode=SELECTED; }
+    state->choosing=false;
+    state->menu_index=CREATE;
+    state->result_open=false;
+    state->partial=false;
+    scan_drive(state);
+    if (!state->writable) {
+        state->failed = true;
+        state->result_open = true;
+        ui_render();
+        return;
+    }
+    BackupOptions options=backup_options(state->mask);
+    options.confirm_small=confirmed;
+    state->busy = true;
+    state->failed = false;
+    state->status[0] = 0;
+    ui_set_progress(NULL, "Поиск доступных файлов", 0, 0);
+    log_init(BACKUP_DIR);
+    int result = backup_create(BACKUP_DIR, &options);
+    state->backup_result=result;
+    snprintf(state->status,sizeof state->status,"%s",last_log());
+    log_close();
+    state->busy = false;
+    state->failed = result < 0;
+    state->partial = result > 0;
+    state->result_open=true;
+    list_slots(state);
+    state->disk_free_bytes=get_free_space(BACKUP_DIR);
+    state->review_space_unknown=errno!=0;
+}
+
+static int open_pad(UiState *state) {
+    int user;
+    int result = sceUserServiceGetInitialUser(&user);
+    if (result < 0) return result;
+    set_profile_id((unsigned)user);
+    sceUserServiceGetUserName(user, state->active_user_name, sizeof(state->active_user_name));
+    state->active_user_name[sizeof(state->active_user_name)-1] = 0;
+    return scePadOpen(user, ORBIS_PAD_PORT_TYPE_STANDARD, 0, NULL);
+}
+
+static void transfer(UiState *state) {
+    bool importing = state->menu_index == IMPORT_USB;
+    const char *name = state->backup_slots[state->selected_slot];
+    state->busy = true;
+    state->status[0] = 0;
+    ui_set_progress(NULL, "Проверка архива и свободного места", 0, 0);
+    log_msg("%s: %s", importing ? "С USB на PS4" : "С PS4 на USB", name);
+    const char *error = transfer_slot(state->usb_path, name, importing);
+    state->busy = false;
+    state->failed = error != NULL;
+    snprintf(state->status, sizeof(state->status), "%s", error ? error :
+             (importing ? "Архив скопирован на PS4" : "Архив скопирован на USB"));
+    state->disk_free_bytes = get_free_space(BACKUP_DIR);
+    log_msg("%s", state->status);
+    notify_ps4("%s", state->status);
+}
+
+static void review_categories(UiState *state){
+    if(!state->mask){
+        snprintf(state->status,sizeof state->status,"Выберите хотя бы одну категорию");
+        return;
+    }
+    view_begin();
+    state->reviewing=true;
+    state->calculating=true;
+    state->unavailable=0;
+    state->partial_mask=0;
+    state->sum=0;
+    memset(state->files,0,sizeof state->files);
+    memset(state->sizes,0,sizeof state->sizes);
+    for(int i=0;i<CATEGORY_COUNT;i++){
+        if(!(state->mask&CATEGORY(i))) continue;
+        state->category=i;
+        ui_render();
+        int saved_count=view.count;
+        unsigned saved_total=view.total;
+        uint64_t saved_bytes=view.bytes;
+        int rc=category_size(i,&state->sizes[i],&state->files[i]);
+        if(rc>0) state->partial_mask|=CATEGORY(i);
+        if(rc<0 || !state->files[i] || UINT64_MAX-state->sum<state->sizes[i]){
+            view.count=saved_count;view.total=saved_total;view.bytes=saved_bytes;
+            state->unavailable|=CATEGORY(i);
+            continue;
+        }
+        state->sum+=state->sizes[i];
+    }
+    state->disk_free_bytes=get_free_space(BACKUP_DIR);
+    state->review_space_unknown=errno!=0;
+    view.active=false;
+    state->calculating=false;
+    state->category=CATEGORY_COUNT;
+}
+
+static void open_list(UiState *s){
+    s->row=0;
+    s->picking=true;
+    s->item_rows=-1;
+    ui_render();
+    s->item_rows=list_items(s->category);
+    if(!(s->mask&CATEGORY(s->category)) && !filter_count(s->category)) mark_item(-1);
+}
+
+static void choose_categories(UiState *s,uint32_t buttons){
+    if(s->picking){
+        int n=s->item_rows;
+        if(buttons & (ORBIS_PAD_BUTTON_CIRCLE|ORBIS_PAD_BUTTON_LEFT)) s->picking=false;
+        else if(buttons & ORBIS_PAD_BUTTON_RIGHT){
+            s->source_picker=true;
+            browse("/");
+        }
+        else if(!n && (buttons & ORBIS_PAD_BUTTON_TRIANGLE)) open_list(s);
+        else if(!n && (buttons & ORBIS_PAD_BUTTON_CROSS)){
+            s->picking=false;
+            browse("/");
+        }
+        else if(n>0){
+            if(buttons & ORBIS_PAD_BUTTON_UP) s->row=(s->row+n-1)%n;
+            else if(buttons & ORBIS_PAD_BUTTON_DOWN) s->row=(s->row+1)%n;
+            else if(buttons & ORBIS_PAD_BUTTON_SQUARE) mark_item(-1);
+            else if(buttons & ORBIS_PAD_BUTTON_CROSS){
+                if(item_info_only(s->row)) snprintf(s->status,sizeof s->status,"Есть только описание. Данные не найдены");
+                else mark_item(s->row);
+            }
+            else if(buttons & (ORBIS_PAD_BUTTON_OPTIONS|ORBIS_PAD_BUTTON_TRIANGLE)){
+                int chosen=apply_items();
+                if(chosen<0){snprintf(s->status,sizeof s->status,"Не хватает памяти");return;}
+                if(chosen) s->mask|=CATEGORY(s->category);
+                else s->mask&=~CATEGORY(s->category);
+                s->picking=false;
+            }
+        }
+        return;
     }
 
-    st->hdd_free_bytes = get_free_space("/user");
-    if (!detect_active_ps4_user(st->active_user_id, sizeof(st->active_user_id),
-                                st->active_user_name, sizeof(st->active_user_name))) {
-        snprintf(st->active_user_id, sizeof(st->active_user_id), "10000000");
-        snprintf(st->active_user_name, sizeof(st->active_user_name), "User1");
+    if(buttons & ORBIS_PAD_BUTTON_CIRCLE){
+        if(s->reviewing){s->reviewing=false;s->category=0;}
+        else s->choosing=false;
+        return;
+    }
+    if(s->reviewing){
+        if((buttons&ORBIS_PAD_BUTTON_RIGHT) && view.count){
+            s->preview=true;s->archived=false;s->preview_ok=true;s->cursor=0;
+            return;
+        }
+        if(!(buttons & (ORBIS_PAD_BUTTON_CROSS|ORBIS_PAD_BUTTON_OPTIONS))) return;
+        if(!(s->mask & ~s->unavailable)){
+            s->reviewing=false;
+            s->category=EXTRA;
+            s->mask=CATEGORY(EXTRA);
+            browse("/data");
+            if(!explorer.open) browse("/");
+            return;
+        }
+        if(s->unavailable){
+            s->mask &= ~s->unavailable;
+            review_categories(s);
+            return;
+        }
+        run_backup(s,s->mask==CATEGORY(EXTRA),false);
+        return;
+    }
+    if(buttons&ORBIS_PAD_BUTTON_UP) s->category=(s->category+CATEGORY_COUNT)%(CATEGORY_COUNT+1);
+    else if(buttons&ORBIS_PAD_BUTTON_DOWN) s->category=(s->category+1)%(CATEGORY_COUNT+1);
+    else if(buttons&ORBIS_PAD_BUTTON_SQUARE) {
+        clear_filters();
+        unsigned all=ALL_CATEGORIES & ~(explorer.picked ? 0u : CATEGORY(EXTRA));
+        s->mask=s->mask==all ? 0:all;
+    } else if(buttons&ORBIS_PAD_BUTTON_TRIANGLE){clear_filters(); s->mask=QUICK_SET;}
+    else if((buttons&ORBIS_PAD_BUTTON_OPTIONS) ||
+            (s->category==CATEGORY_COUNT && (buttons&ORBIS_PAD_BUTTON_CROSS))){
+        review_categories(s);
+    } else if(s->category<CATEGORY_COUNT && (buttons&(ORBIS_PAD_BUTTON_CROSS|ORBIS_PAD_BUTTON_RIGHT))){
+        if(s->category==EXTRA){
+            browse("/");
+            return;
+        }
+        open_list(s);
+    } else if(s->category<CATEGORY_COUNT && (buttons&ORBIS_PAD_BUTTON_LEFT)){
+        if(s->category==EXTRA && !explorer.picked) browse("/");
+        else s->mask^=CATEGORY(s->category);
     }
 }
 
-int main(void) {
-    struct jbc_cred orig_cred, root_cred;
-
-    // 1. Elevate privileges & escape sandbox via ps4-libjbc
-    if (jbc_get_cred(&orig_cred) != 0) {
-        return -1;
-    }
-    root_cred = orig_cred;
-    jbc_jailbreak_cred(&root_cred);
-    if (jbc_set_cred(&root_cred) != 0) {
-        return -1;
-    }
-
-    // 2. Initialize VideoOut Framebuffer UI
-    ui_init();
-    UiState *st = ui_get_state();
-    refresh_environment(st);
-
-    if (st->usb_path[0] == '\0') {
-        notify_ps4("PKG_BACKUP: Please insert a FAT32/exFAT USB drive!");
-        log_msg("ERROR: No writable USB drive detected (/mnt/usb0..7).");
+static void handle_input(UiState *state, uint32_t buttons) {
+    if(state->preview){
+        if(buttons & ORBIS_PAD_BUTTON_CIRCLE){
+            state->preview=false;
+            if(state->archived && !state->preview_ok) list_slots(state);
+        }
+        else if(buttons & (ORBIS_PAD_BUTTON_CROSS|ORBIS_PAD_BUTTON_OPTIONS)){
+            if(!state->archived || (state->preview_ok && !state->usb_path[0])) state->preview=false;
+            else if(state->preview_ok && state->usb_path[0] && !strcmp(state->usb_path,state->preview_usb)){
+                state->preview=false;
+                transfer(state);
+            }else{
+                state->preview=false;
+                list_slots(state);
+                snprintf(state->status,sizeof state->status,"Проверьте накопитель и откройте копию повторно");
+            }
+        }else if(view.count){
+            int step=(buttons&ORBIS_PAD_BUTTON_DOWN)?1:(buttons&ORBIS_PAD_BUTTON_UP)?-1:
+                     (buttons&ORBIS_PAD_BUTTON_RIGHT)?8:(buttons&ORBIS_PAD_BUTTON_LEFT)?-8:0;
+            state->cursor+=step;
+            if(state->cursor<0) state->cursor=0;
+            if(state->cursor>=view.count) state->cursor=view.count-1;
+        }
         ui_render();
-        sleep(5);
-        ui_shutdown();
-        jbc_set_cred(&orig_cred);
-        sceSystemServiceLoadExec("exit", NULL);
-        return -1;
+        return;
     }
+    if (state->result_open) {
+        if(state->backup_result==BACKUP_CONFIRM_SPACE && (buttons & ORBIS_PAD_BUTTON_OPTIONS)){
+            run_backup(state,state->mask==CATEGORY(EXTRA),true);
+            ui_render();
+            return;
+        }
+        if((state->backup_result==BACKUP_NO_INPUT || state->backup_result==BACKUP_SELECT_SMALL) &&
+           (buttons & ORBIS_PAD_BUTTON_CROSS)){
+            state->result_open=false;
+            state->choosing=true;
+            state->mode=SELECTED;
+            state->mask=CATEGORY(EXTRA);
+            state->category=EXTRA;
+            state->status[0]=0;
+            browse("/data");
+            if(!explorer.open) browse("/");
+            ui_render();
+            return;
+        }
+        if (buttons & ORBIS_PAD_BUTTON_SQUARE) {
+            state->menu_index=JOURNAL;
+        } else if (buttons & (ORBIS_PAD_BUTTON_CIRCLE | ORBIS_PAD_BUTTON_CROSS)) {
+            state->choosing=state->failed;
+            state->menu_index=CREATE;
+        } else return;
+        state->status[0]=0;
+        state->result_open=false;
+        ui_render();
+        return;
+    }
+    state->status[0] = 0;
+    if(state->source_picker && explorer.open){
+        if(buttons & ORBIS_PAD_BUTTON_OPTIONS){
+            if(choose_source(explorer.cwd)){
+                state->source_picker=false;
+                explorer.open=false;
+                state->mask&=CATEGORY(EXTRA);
+                open_list(state);
+            }else snprintf(explorer.message,sizeof explorer.message,"Откройте папку с app, appmeta, home или addcont");
+        }else if(buttons&ORBIS_PAD_BUTTON_TRIANGLE){
+            state->source_picker=false;explorer.open=false;
+        }else if(buttons&(ORBIS_PAD_BUTTON_UP|ORBIS_PAD_BUTTON_DOWN|ORBIS_PAD_BUTTON_CIRCLE))
+            browse_key(buttons&(ORBIS_PAD_BUTTON_UP|ORBIS_PAD_BUTTON_DOWN|ORBIS_PAD_BUTTON_CIRCLE));
+        else if(buttons&(ORBIS_PAD_BUTTON_CROSS|ORBIS_PAD_BUTTON_RIGHT)) browse_key(ORBIS_PAD_BUTTON_RIGHT);
+        if(!explorer.open) state->source_picker=false;
+    }else if (explorer.open) {
+        if ((buttons & ORBIS_PAD_BUTTON_OPTIONS) && explorer.picked) {
+            explorer.open = false;
+            state->choosing=true;
+            state->mask=CATEGORY(EXTRA);
+            state->menu_index=CREATE;
+            review_categories(state);
+        } else {
+            browse_key(buttons);
+            if (!explorer.open && (explorer.picked || state->choosing)) {
+                if(!state->choosing) state->mask=0;
+                state->menu_index=CREATE;
+                state->choosing=true;
+                state->reviewing=false;
+                state->category=EXTRA;
+                if(explorer.picked) state->mask|=CATEGORY(EXTRA);
+                else state->mask&=~CATEGORY(EXTRA);
+            }
+        }
+    } else if (state->choosing) {
+        choose_categories(state,buttons);
+    } else if (buttons & ORBIS_PAD_BUTTON_CIRCLE) {
+        state->menu_index=CREATE;
+        list_slots(state);
+    } else if ((state->menu_index == FILES && (buttons & ORBIS_PAD_BUTTON_CROSS)) ||
+               (state->menu_index <= FILES && (buttons & ORBIS_PAD_BUTTON_LEFT))) {
+        browse("/");
+        if (!explorer.open) snprintf(state->status,sizeof state->status,"Нет доступа к корневой папке");
+    } else if (buttons & ORBIS_PAD_BUTTON_TRIANGLE) {
+        refresh(state);
+    } else if (buttons & (ORBIS_PAD_BUTTON_UP | ORBIS_PAD_BUTTON_DOWN)) {
+        int step = (buttons & ORBIS_PAD_BUTTON_UP) ? -1 : 1;
+        state->menu_index = (state->menu_index + MAX_MENU_ITEMS + step) % MAX_MENU_ITEMS;
+        list_slots(state);
+    } else if (buttons & ORBIS_PAD_BUTTON_SQUARE) {
+        state->menu_index = JOURNAL;
+    } else if ((state->menu_index == ARCHIVE || state->menu_index == IMPORT_USB) && state->backup_slot_count &&
+               (buttons & (ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT))) {
+        int step = (buttons & ORBIS_PAD_BUTTON_LEFT) ? -1 : 1;
+        int count = state->backup_slot_count;
+        state->selected_slot = (state->selected_slot + count + step) % count;
+    } else if (buttons & ORBIS_PAD_BUTTON_CROSS) {
+        if (state->menu_index == CREATE) {
+            state->choosing=true;
+            state->reviewing=false;
+            state->category=0;
+            clear_filters();
+            state->mask=explorer.picked ? CATEGORY(EXTRA) : 0;
+        }
+        else if ((state->menu_index == ARCHIVE || state->menu_index == IMPORT_USB) && state->backup_slot_count){
+            state->cursor=0;
+            state->busy=true;
+            ui_set_progress(NULL,"Проверка архива и SHA-256",0,0);
+            state->archived=true;
+            snprintf(state->preview_usb,sizeof state->preview_usb,"%s",state->usb_path);
+            state->preview_ok=view_archive(state->usb_path,state->backup_slots[state->selected_slot],state->menu_index==IMPORT_USB);
+            state->busy=false;
+            state->preview=true;
+        }
+        else refresh(state);
+    }
+    ui_render();
+}
 
-    char backup_base[256];
-    snprintf(backup_base, sizeof(backup_base), "%s/PS4/EXPORT/BACKUP", st->usb_path);
-    mkdir_p(backup_base, 0777);
-    log_init(st->usb_path);
-    log_msg("Ready. USB: %s | Active profile: %s (%s)",
-            st->usb_path, st->active_user_name, st->active_user_id);
-
-    // 3. Initialize DualShock 4 input
-    int user_id = 0;
-    sceUserServiceInitialize(NULL);
-    sceUserServiceGetInitialUser(&user_id);
-    scePadInit();
-    int pad = scePadOpen(user_id, 0, 0, NULL);
-
+int main(void) {
+    if (!ui_init()) {
+        notify_ps4("PS4 Custom Backup 01.17: VideoOut initialization failed");
+        return 1;
+    }
+    UiState *state = ui_get_state();
+    log_msg("Интерфейс запущен");
+    int user_init = sceUserServiceInitialize(NULL);
+    int pad_init = scePadInit();
+    if (user_init < 0) log_msg("UserService: 0x%08X", (unsigned)user_init);
+    if (pad_init < 0) log_msg("PadInit: 0x%08X", (unsigned)pad_init);
+    keyboard_init();
+    int pad = open_pad(state);
+    if (pad < 0) log_msg("PadOpen: 0x%08X", (unsigned)pad);
+    state->pad_missing = pad < 0;
+    refresh(state);
     ui_render();
 
-    ScePadData pad_data;
-    uint32_t prev_buttons = 0;
-    bool running = true;
-
-    while (running) {
-        if (pad >= 0 && scePadReadState(pad, &pad_data) == 0) {
-            uint32_t pressed = pad_data.buttons & ~prev_buttons;
-            prev_buttons = pad_data.buttons;
-
-            if (pressed & SCE_PAD_BUTTON_UP) {
-                st->menu_index = (st->menu_index - 1 + MAX_MENU_ITEMS) % MAX_MENU_ITEMS;
+    unsigned ticks = 0;
+    uint32_t previous = 0;
+    for (;;) {
+        uint32_t key=keyboard_poll(ticks);
+        OrbisPadData data = {0};
+        if (pad >= 0 && scePadReadState(pad, &data) == 0 && data.connected) {
+            if (state->pad_missing) {
+                state->pad_missing = false;
                 ui_render();
-            } else if (pressed & SCE_PAD_BUTTON_DOWN) {
-                st->menu_index = (st->menu_index + 1) % MAX_MENU_ITEMS;
-                ui_render();
-            } else if (pressed & SCE_PAD_BUTTON_LEFT) {
-                if (st->backup_slot_count > 0) {
-                    st->selected_slot = (st->selected_slot - 1 + st->backup_slot_count) % st->backup_slot_count;
-                    ui_render();
-                }
-            } else if (pressed & SCE_PAD_BUTTON_RIGHT) {
-                if (st->backup_slot_count > 0) {
-                    st->selected_slot = (st->selected_slot + 1) % st->backup_slot_count;
-                    ui_render();
-                }
-            } else if (pressed & SCE_PAD_BUTTON_TRIANGLE) {
-                refresh_environment(st);
-                log_msg("Refreshed USB & HDD status.");
-                ui_render();
-            } else if (pressed & SCE_PAD_BUTTON_CIRCLE) {
-                running = false;
-            } else if (pressed & SCE_PAD_BUTTON_CROSS) {
-                st->busy = true;
-                ui_render();
+            }
+            uint32_t pressed = data.buttons & ~previous;
+            previous = data.buttons;
 
-                if (st->menu_index == 0) {
-                    // Full Backup
-                    BackupOptions opts = { true, true, true, true, true };
-                    backup_create(st->usb_path, &opts);
-                    refresh_environment(st);
-                } else if (st->menu_index == 1) {
-                    // Quick Backup (Saves + Trophies + Licenses)
-                    BackupOptions opts = { false, false, true, false, true };
-                    backup_create(st->usb_path, &opts);
-                    refresh_environment(st);
-                } else if (st->menu_index == 2) {
-                    // Non-Destructive Restore (All)
-                    if (st->backup_slot_count > 0) {
-                        BackupOptions opts = { true, true, true, true, false };
-                        backup_restore_non_destructive(st->usb_path,
-                                                       st->backup_slots[st->selected_slot],
-                                                       st->active_user_id, &opts);
-                        refresh_environment(st);
-                    } else {
-                        log_msg("WARN: No backup slot available to restore.");
-                    }
-                } else if (st->menu_index == 3) {
-                    // Non-Destructive Restore (Saves & Trophies Only)
-                    if (st->backup_slot_count > 0) {
-                        BackupOptions opts = { false, false, true, false, false };
-                        backup_restore_non_destructive(st->usb_path,
-                                                       st->backup_slots[st->selected_slot],
-                                                       st->active_user_id, &opts);
-                        refresh_environment(st);
-                    } else {
-                        log_msg("WARN: No backup slot available to restore.");
-                    }
-                } else if (st->menu_index == 4) {
-                    if (st->backup_slot_count > 0) {
-                        st->selected_slot = (st->selected_slot + 1) % st->backup_slot_count;
-                    }
-                } else if (st->menu_index == 5) {
-                    running = false;
-                }
-
-                st->busy = false;
+            if (explorer.open && (pressed & ORBIS_PAD_BUTTON_CROSS))
+                pressed |= data.buttons & ORBIS_PAD_BUTTON_LEFT;
+            if (pressed) { key=0; state->keyboard=false; handle_input(state, pressed); }
+        } else {
+            previous = 0;
+            if (!state->pad_missing) {
+                state->pad_missing = true;
+                ui_render();
+            }
+            if (ticks % 120 == 119) {
+                if (pad >= 0) scePadClose(pad);
+                pad = open_pad(state);
+            }
+        }
+        if(key){ state->keyboard=true; handle_input(state,key); }
+        if (++ticks % 180 == 0) {
+            char usb[64];
+            find_usb_mount(usb, sizeof(usb));
+            if (strcmp(usb, state->usb_path)) {
+                snprintf(state->usb_path, sizeof(state->usb_path), "%s", usb);
+                if(state->preview && state->archived) state->preview_ok=false;
+                if (state->menu_index == IMPORT_USB && !state->preview) list_slots(state);
+                if (!state->result_open) state->status[0] = 0;
+                log_msg("USB: %s", usb[0] ? usb : "отключён");
                 ui_render();
             }
         }
-        usleep(16000);
+        sceKernelUsleep(16000);
     }
 
-    log_close();
-    ui_shutdown();
-
-    // 4. Restore original process credentials before exit
-    jbc_set_cred(&orig_cred);
-    sceSystemServiceLoadExec("exit", NULL);
-    return 0;
 }

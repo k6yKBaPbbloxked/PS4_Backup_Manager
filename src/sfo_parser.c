@@ -6,7 +6,7 @@
 
 #pragma pack(push, 1)
 typedef struct {
-    uint32_t magic;
+    uint32_t magic;             // 0x46535000 ("\0PSF")
     uint32_t version;
     uint32_t key_table_offset;
     uint32_t data_table_offset;
@@ -15,7 +15,7 @@ typedef struct {
 
 typedef struct {
     uint16_t key_offset;
-    uint16_t format;
+    uint16_t format;            // 0x0204 = UTF-8
     uint32_t data_len;
     uint32_t data_max_len;
     uint32_t data_offset;
