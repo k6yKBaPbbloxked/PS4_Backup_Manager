@@ -34,12 +34,15 @@ void notify_ps4(const char *fmt, ...) {
     }
 }
 
-void log_init(const char *usb_root) {
+void log_init(const char *store) {
     char path[512];
-    snprintf(path, sizeof(path), "%s/PS4/EXPORT/BACKUP/pkg_backup.log", usb_root);
+    snprintf(path, sizeof(path), "%s/pkg_backup.log", store);
     g_log_file = fopen(path, "a");
-    log_msg("=== PKG_BACKUP Session Started ===");
+    log_msg("Начало экспорта");
 }
+
+static char latest[1024];
+const char *last_log(void) { return latest; }
 
 void log_msg(const char *fmt, ...) {
     char buf[1024];
@@ -48,6 +51,7 @@ void log_msg(const char *fmt, ...) {
     vsnprintf(buf, sizeof(buf), fmt, args);
     va_end(args);
 
+    snprintf(latest,sizeof latest,"%s",buf);
     printf("[PKG_BACKUP] %s\n", buf);
     ui_add_log(buf);
 
@@ -68,7 +72,7 @@ void log_msg(const char *fmt, ...) {
 
 void log_close(void) {
     if (g_log_file) {
-        log_msg("=== PKG_BACKUP Session Finished ===");
+        log_msg("Конец сеанса экспорта");
         fclose(g_log_file);
         g_log_file = NULL;
     }

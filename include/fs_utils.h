@@ -8,6 +8,13 @@
 // Split threshold: 3.95 GiB (safe for FAT32 4 GiB - 1 byte limit)
 #define FAT32_SPLIT_CHUNK_SIZE (4240000000ULL)
 
+#define BACKUP_DIR "/data/PS4BACKUP"
+struct stat;
+int readable_info(const char *path, struct stat *info);
+const char *storage_step(void);
+const char *error_name(int code);
+bool prepare_storage(void);
+bool can_read_db(void);
 bool find_usb_mount(char *out_path, size_t max_len);
 uint64_t get_free_space(const char *mount_path);
 int mkdir_p(const char *path, int mode);

@@ -1,3 +1,6 @@
+#include "integrity.h"
+#define _GNU_SOURCE
+#include "explorer.h"
 #include "backup_engine.h"
 #include "fs_utils.h"
 #include "sfo_parser.h"
@@ -6,36 +9,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <dirent.h>
 #include <time.h>
 #include <sys/stat.h>
-
-extern int sceKernelLoadStartModule(const char *name, size_t argc, const void *argv, unsigned int flags, void *opt, int *res);
-extern int sceKernelDlsym(int handle, const char *symbol, void **addrp);
-
-typedef int (*pfn_sceAppInstUtilInitialize)(void);
-typedef int (*pfn_sceAppInstUtilAppInstallPkg)(const char *file_path, void *reserved);
-
-static pfn_sceAppInstUtilInitialize fn_AppInstInit = NULL;
-static pfn_sceAppInstUtilAppInstallPkg fn_AppInstallPkg = NULL;
-
-static bool init_app_inst_util(void) {
-    if (fn_AppInstallPkg) return true;
-
-    int mod = sceKernelLoadStartModule("/system/common/lib/libSceAppInstUtil.sprx", 0, NULL, 0, NULL, NULL);
-    if (mod < 0) {
-        log_msg("WARN: Failed to load libSceAppInstUtil.sprx (0x%08X)", mod);
-        return false;
-    }
-
-    sceKernelDlsym(mod, "sceAppInstUtilInitialize", (void **)&fn_AppInstInit);
-    sceKernelDlsym(mod, "sceAppInstUtilAppInstallPkg", (void **)&fn_AppInstallPkg);
-
-    if (fn_AppInstInit) {
-        fn_AppInstInit();
-    }
-    return (fn_AppInstallPkg != NULL);
-}
+#include <errno.h>
 
 bool detect_active_ps4_user(char *out_uid, size_t uid_len, char *out_name, size_t name_len) {
     DIR *dir = opendir("/user/home");
@@ -69,25 +47,56 @@ bool detect_active_ps4_user(char *out_uid, size_t uid_len, char *out_name, size_
     return found;
 }
 
-int scan_usb_backups(const char *usb_root, char slots[][64], int max_slots) {
-    char base[512];
-    snprintf(base, sizeof(base), "%s/PS4/EXPORT/BACKUP", usb_root);
+Preview view;
+void view_begin(void){
+    view.count=0;view.total=0;view.bytes=0;view.active=true;view.root[0]=0;
+}
+void view_add(const char *prefix,const char *suffix,uint64_t size){
+    if(!view.active) return;
+    view.total++;
+    view.bytes+=size;
+    if(view.count==VIEW_LIMIT) return;
+    ViewFile *f=&view.rows[view.count];
+    if(snprintf(f->path,sizeof f->path,"%s%s",prefix,suffix)>=(int)sizeof f->path) return;
+    f->bytes=size;
+    ++view.count;
+}
+
+static bool slot_name_ok(const char *name) {
+    if (strlen(name) != 16) return false;
+    for (int i=0; i<16; i++) {
+        if (i==8 || i==13) { if (name[i] != '_') return false; }
+        else if (name[i] < '0' || name[i] > '9') return false;
+    }
+    return true;
+}
+
+int scan_backups(const char *store, char slots[][64], int max_slots) {
+    const char *base = store;
 
     DIR *dir = opendir(base);
     if (!dir) return 0;
 
     int count = 0;
     struct dirent *entry;
-    char check_path[768];
+    char check_path[1024];
     struct stat st;
 
-    while ((entry = readdir(dir)) != NULL && count < max_slots) {
+    while (max_slots > 0 && (entry = readdir(dir)) != NULL) {
         if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0)
             continue;
 
+        if (!slot_name_ok(entry->d_name)) continue;
         snprintf(check_path, sizeof(check_path), "%s/%s", base, entry->d_name);
-        if (stat(check_path, &st) == 0 && S_ISDIR(st.st_mode)) {
-            snprintf(slots[count++], 64, "%s", entry->d_name);
+        if (readable_info(check_path, &st) || !S_ISDIR(st.st_mode)) continue;
+        snprintf(check_path, sizeof(check_path), "%s/%s/manifest.json", base, entry->d_name);
+        if (readable_info(check_path, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0) {
+            int index=0;
+            while(index<count && strcmp(slots[index],entry->d_name)>0) ++index;
+            if(index>=max_slots) continue;
+            if(count<max_slots) ++count;
+            if(index+1<count) memmove(slots[index+1],slots[index],(count-index-1)*sizeof slots[0]);
+            snprintf(slots[index],64,"%s",entry->d_name);
         }
     }
 
@@ -95,25 +104,169 @@ int scan_usb_backups(const char *usb_root, char slots[][64], int max_slots) {
     return count;
 }
 
-static void write_detailed_manifest(const char *backup_root, const char *slot_name, const BackupOptions *opts) {
+// Keys are relative to the category. Never use a translated title as identity.
+#define ITEM_LIMIT 2048
+typedef struct { char key[520], title[128]; bool marked, info_only; } BackupItem;
+static BackupItem items[ITEM_LIMIT];
+static char (*filters[EXTRA])[520];
+static int counts[EXTRA], item_count, current;
+static bool incomplete, scanning;
+static char scan_report[4][320];
+static int reports;
+// A manually selected tree is an independent source. Never combine it with
+// the console's live databases or silently switch back after disconnection.
+static char manual_user[256];
+static char parent_report[360];
+const char *user_source(void){ return *manual_user?manual_user:"/user"; }
+const char *source_report(void){return parent_report;}
+static bool accessible_dir(const char *path){
+    struct stat st;
+    if(readable_info(path,&st) || !S_ISDIR(st.st_mode)) return false;
+    DIR *d=opendir(path);
+    if(!d) return false;
+    closedir(d);
+    return true;
+}
+bool choose_source(const char *path){
+    if(!path || path[0]!='/') return false;
+    if(!strcmp(path,"/") || !strcmp(path,"/user")){
+        manual_user[0]=0;
+        clear_filters();
+        return true;
+    }
+    char candidate[256], child[320];
+    size_t n=strlen(path);
+    if(n>=sizeof candidate-6 || strstr(path,"/../") || (n>=3 && !strcmp(path+n-3,"/.."))) return false;
+    if(!strncmp(path,BACKUP_DIR,strlen(BACKUP_DIR)) &&
+       (!path[strlen(BACKUP_DIR)] || path[strlen(BACKUP_DIR)]=='/')) return false;
+    strcpy(candidate,path);
+    for(char *p=candidate+1;;p++){
+        if(*p && *p!='/') continue;
+        char c=*p;*p=0;
+        if(!accessible_dir(candidate)) return false;
+        *p=c;if(!c) break;
+    }
+    const char *names[]={"app","patch","appmeta","home","addcont","addcont_meta","av_contents"};
+    snprintf(child,sizeof child,"%s/user",candidate);
+    if(accessible_dir(child)) strcat(candidate,"/user");
+    else {
+        const char *last=strrchr(candidate,'/');
+        for(unsigned i=0;i<sizeof names/sizeof *names;i++)
+            if(last!=candidate && !strcmp(last+1,names[i])){candidate[last-candidate]=0;break;}
+    }
+    for(unsigned i=0;i<sizeof names/sizeof *names;i++){
+        snprintf(child,sizeof child,"%s/%s",candidate,names[i]);
+        if(accessible_dir(child)){
+            strcpy(manual_user,candidate);
+            clear_filters();
+            return true;
+        }
+    }
+    return false;
+}
+static void check_parent(int category){
+    const char *path=category==DATABASES?"/system_data":user_source();
+    parent_report[0]=0;
+    if(category==DATABASES && *manual_user){
+        snprintf(parent_report,sizeof parent_report,"Для внешнего источника базы консоли отключены");
+        return;
+    }
+    DIR *d=opendir(path);
+    if(!d){
+        int err=errno;
+        snprintf(parent_report,sizeof parent_report,"%s  /  %s (%d)  /  %s",path,error_name(err),err,
+                 err==ENOENT?"путь не виден приложению":"папка недоступна");
+        return;
+    }
+    closedir(d);
+    snprintf(parent_report,sizeof parent_report,"%s  /  папка открывается",path);
+}
+
+static char profile_id[16];
+void set_profile_id(unsigned id){
+    if(id) snprintf(profile_id,sizeof profile_id,"%08x",id);
+}
+const char *scan_message(int i){return i>=0 && i<reports ? scan_report[i]:"";}
+static void scan_problem(const char *path,int err){
+    if(!scanning) return;
+    incomplete=true;
+    if(reports<4) snprintf(scan_report[reports++],sizeof scan_report[0],"%s  /  %s (%d)",path,error_name(err),err);
+    log_msg("Список: %s (%d) %s",error_name(err),err,path);
+}
+
+int filter_count(int cat){ return cat>=0 && cat<EXTRA ? counts[cat]:0; }
+void clear_filters(void){
+    for(int i=0;i<EXTRA;i++){ free(filters[i]); filters[i]=NULL; counts[i]=0; }
+}
+static bool accepts(int cat,const char *key,bool parent){
+    if(!counts[cat]) return true;
+    size_t n=strlen(key);
+    for(int i=0;i<counts[cat];i++){
+        const char *s=filters[cat][i];
+        if(!strcmp(s,key) || (parent && !strncmp(s,key,n) && s[n]=='/')) return true;
+    }
+    return false;
+}
+static void json_text(FILE *f,const char *s){
+    fputc('"',f);
+    for(;*s;s++){
+        if(*s=='"' || *s=='\\') fputc('\\',f);
+        if((unsigned char)*s<32) fprintf(f,"\\u%04x",(unsigned char)*s);
+        else fputc(*s,f);
+    }
+    fputc('"',f);
+}
+static unsigned option_mask(const BackupOptions *o){
+    return (o->include_apps?CATEGORY(GAMES):0) | (o->include_savedata?CATEGORY(SAVES):0) |
+        (o->include_media?CATEGORY(CAPTURES):0) | (o->preferences?CATEGORY(PREFERENCES):0) |
+        (o->include_dlc?CATEGORY(DLC):0) | (o->trophies?CATEGORY(TROPHIES):0) |
+        (o->include_sys_dbs?CATEGORY(DATABASES):0);
+}
+static void filter_json(FILE *f,const BackupOptions *opts){
+    const char *names[]={"apps","savedata","media","profile_settings","dlc","trophies","databases"};
+    fputs("  \"selection\": {",f);
+    bool comma=false;
+    for(int i=0;i<EXTRA;i++) if(counts[i] && (option_mask(opts)&CATEGORY(i))){
+        fprintf(f,"%s\"%s\":[",comma?",":"",names[i]);
+        for(int j=0;j<counts[i];j++){ if(j) fputc(',',f); json_text(f,filters[i][j]); }
+        fputc(']',f); comma=true;
+    }
+    fputs("},\n",f);
+}
+
+static unsigned skipped;
+static char digest[65];
+static bool verify_tree(const char *root,const char *expected);
+static int write_detailed_manifest(const char *backup_root, const char *slot_name, const BackupOptions *opts) {
     char manifest_path[1024];
-    snprintf(manifest_path, sizeof(manifest_path), "%s/manifest.json", backup_root);
+    snprintf(manifest_path, sizeof(manifest_path), "%s/.manifest.tmp", backup_root);
 
     FILE *f = fopen(manifest_path, "w");
-    if (!f) return;
+    if (!f) return -1;
 
     fprintf(f, "{\n");
-    fprintf(f, "  \"format\": \"PS4_NON_DESTRUCTIVE_BACKUP_V2\",\n");
+    fprintf(f, "  \"format\": \"PS4_NON_DESTRUCTIVE_BACKUP_V3\",\n");
+    fprintf(f,"  \"tree_sha256\": \"%s\",\n",digest);
     fprintf(f, "  \"slot\": \"%s\",\n", slot_name);
     fprintf(f, "  \"options\": {\n");
     fprintf(f, "    \"apps\": %s,\n", opts->include_apps ? "true" : "false");
     fprintf(f, "    \"dlc\": %s,\n", opts->include_dlc ? "true" : "false");
     fprintf(f, "    \"savedata\": %s,\n", opts->include_savedata ? "true" : "false");
+    fprintf(f, "    \"trophies\": %s,\n",opts->trophies?"true":"false");
+    fprintf(f, "    \"profile_settings\": %s,\n",opts->preferences?"true":"false");
+    fprintf(f, "    \"databases\": %s,\n",opts->include_sys_dbs?"true":"false");
     fprintf(f, "    \"media\": %s\n", opts->include_media ? "true" : "false");
     fprintf(f, "  },\n");
+    fprintf(f, "  \"skipped_sources\": %u,\n",skipped);
+    fputs("  \"user_source\": ",f); json_text(f,user_source()); fputs(",\n",f);
+    filter_json(f,opts);
+    if(!opts->omit_custom) custom_json(f);
+    else fputs("  \"custom\": [],\n",f);
     fprintf(f, "  \"titles\": [\n");
 
-    DIR *dir = opendir("/user/appmeta");
+    char meta[320];
+    snprintf(meta,sizeof meta,"%s/appmeta",user_source());
+    DIR *dir = opts->include_apps ? opendir(meta) : NULL;
     bool first = true;
     if (dir) {
         struct dirent *entry;
@@ -121,13 +274,14 @@ static void write_detailed_manifest(const char *backup_root, const char *slot_na
         while ((entry = readdir(dir)) != NULL) {
             if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0)
                 continue;
-            snprintf(sfo_path, sizeof(sfo_path), "/user/appmeta/%s/param.sfo", entry->d_name);
+            if(!accepts(GAMES,entry->d_name,false)) continue;
+            snprintf(sfo_path, sizeof(sfo_path), "%s/%s/param.sfo",meta,entry->d_name);
             if (sfo_read_string(sfo_path, "TITLE", title, sizeof(title))) {
-                for (char *p = title; *p; p++) {
-                    if (*p == '"' || *p == '\n' || *p == '\r') *p = ' ';
-                }
-                fprintf(f, "%s    { \"title_id\": \"%s\", \"title\": \"%s\" }",
-                        first ? "" : ",\n", entry->d_name, title);
+                fprintf(f,"%s    { \"title_id\": ",first?"":",\n");
+                json_text(f,entry->d_name);
+                fputs(", \"title\": ",f);
+                json_text(f,title);
+                fputs(" }",f);
                 first = false;
             }
         }
@@ -136,300 +290,659 @@ static void write_detailed_manifest(const char *backup_root, const char *slot_na
 
     fprintf(f, "\n  ]\n");
     fprintf(f, "}\n");
-    fclose(f);
+    int write_failed = ferror(f);
+    int close_failed = fclose(f);
+    if (write_failed || close_failed) return -1;
+    char final[1024];
+    snprintf(final, sizeof(final), "%s/manifest.json", backup_root);
+    return rename(manifest_path,final);
 }
 
-static uint64_t calculate_backup_total_bytes(const BackupOptions *opts) {
-    uint64_t total = 0;
-    if (opts->include_apps) {
-        total += get_dir_size("/user/app");
-        total += get_dir_size("/user/patch");
-        total += get_dir_size("/user/appmeta");
+// Build a single list for both size estimation and export.
+typedef struct { char src[896], relative[400]; } BackupSource;
+static BackupSource sources[512];
+static unsigned source_count;
+static uint64_t estimate;
+static unsigned preset_files;
+
+static void add_source(const char *src, const char *relative) {
+    DIR *d=opendir(src);
+    if(!d) {
+        int saved=errno;scan_problem(src,saved);errno=saved;
+        if(errno!=ENOENT) {
+            log_msg("Пропуск (%d): %s",errno,src);
+            ++skipped;
+        }
+        return;
     }
-    if (opts->include_dlc) {
-        total += get_dir_size("/user/addcont");
-        total += get_dir_size("/user/license");
+    closedir(d);
+    if(source_count>=sizeof sources/sizeof *sources) {
+        log_msg("Лимит папок: %s",src);
+        ++skipped;
+        return;
     }
-    if (opts->include_savedata) {
-        total += get_dir_size("/user/home");
-    }
-    if (opts->include_media) {
-        total += get_dir_size("/user/av_contents");
-    }
-    return total;
+    BackupSource *entry=&sources[source_count++];
+    snprintf(entry->src,sizeof entry->src,"%s",src);
+    snprintf(entry->relative,sizeof entry->relative,"%s",relative);
+
 }
 
-int backup_create(const char *usb_root, const BackupOptions *opts) {
-    time_t now = time(NULL);
-    struct tm tm_now;
-    char slot_name[64] = {0};
-    char backup_root[1024] = {0};
-
-    if (now == (time_t)-1 || localtime_r(&now, &tm_now) == NULL) {
-        log_msg("ERR: Cannot read system time; backup slot cannot be named safely.");
-        return -1;
+static void add_user_source(const char *suffix){
+    char path[896],relative[400];
+    if(snprintf(path,sizeof path,"%s/%s",user_source(),suffix)>=(int)sizeof path ||
+       snprintf(relative,sizeof relative,"user/%s",suffix)>=(int)sizeof relative){++skipped;return;}
+    add_source(path,relative);
+}
+static void profile_sources(const BackupOptions *opts,const char *uid){
+    const char *groups[]={"savedata","savedata_meta","trophy","settings","theme"};
+    bool enabled[]={opts->include_savedata,opts->include_savedata,opts->trophies,opts->preferences,opts->preferences};
+    char path[400],rel[400];
+    for(int i=0;i<5;i++){
+        if(!enabled[i]) continue;
+        snprintf(path,sizeof path,"home/%s/%s",uid,groups[i]);
+        add_user_source(path);
     }
+    if(*manual_user || !opts->include_savedata || counts[SAVES]) return;
+    snprintf(path,sizeof path,"/system_data/savedata/%s/db/user",uid);
+    snprintf(rel,sizeof rel,"system_data_ref/savedata/%s/db/user",uid);
+    add_source(path,rel);
+}
 
-    /* Include seconds and probe for an unused suffix. Never merge a new backup
-       into an existing slot: doing so could overwrite files from an older backup. */
-    for (unsigned int suffix = 0; suffix < 1000; ++suffix) {
-        snprintf(slot_name, sizeof(slot_name), "%04d%02d%02d_%02d%02d%02d_%03u",
-                 tm_now.tm_year + 1900, tm_now.tm_mon + 1, tm_now.tm_mday,
-                 tm_now.tm_hour, tm_now.tm_min, tm_now.tm_sec, suffix);
-        snprintf(backup_root, sizeof(backup_root), "%s/PS4/EXPORT/BACKUP/%s",
-                 usb_root, slot_name);
-        if (!path_exists(backup_root)) break;
-        backup_root[0] = '\\0';
+static void collect_sources(const BackupOptions *opts) {
+    preset_files=source_count=skipped=0;
+    estimate=0;
+    if(opts->include_apps) {
+        add_user_source("app");
+        add_user_source("patch");
+        add_user_source("appmeta");
     }
-    if (backup_root[0] == '\\0') {
-        log_msg("ERR: Cannot allocate a unique backup slot.");
-        return -1;
+    if(opts->include_dlc) {
+        add_user_source("addcont");
+        add_user_source("addcont_meta");
+
     }
-
-    uint64_t total_bytes = calculate_backup_total_bytes(opts);
-    uint64_t usb_free = get_free_space(usb_root);
-
-    log_msg("Preparing backup slot: %s (Size: %.2f GB, USB Free: %.2f GB)",
-            slot_name,
-            (double)total_bytes / (1024.0 * 1024.0 * 1024.0),
-            (double)usb_free / (1024.0 * 1024.0 * 1024.0));
-
-    if (usb_free > 0 && total_bytes > usb_free) {
-        log_msg("ERR: Not enough free space on USB drive!");
-        notify_ps4("PKG_BACKUP: Not enough USB space!");
-        return -1;
-    }
-
-    if (mkdir_p(backup_root, 0777) != 0) {
-        log_msg("ERR: Cannot create directory %s", backup_root);
-        return -1;
-    }
-
-    notify_ps4("PKG_BACKUP: Backup started (%s)", slot_name);
-    uint64_t done_bytes = 0;
-    ui_set_progress("BACKUP IN PROGRESS (READ-ONLY ON PS4)", "Starting...", 0, total_bytes);
-
-    char dst[1024];
-
-    if (opts->include_apps) {
-        log_msg("[1/4] Exporting installed games (/user/app)...");
-        snprintf(dst, sizeof(dst), "%s/user/app", backup_root);
-        if (copy_dir_merge("/user/app", dst, false, false, &done_bytes, total_bytes) != 0) return -1;
-
-        log_msg("[1/4] Exporting game updates (/user/patch)...");
-        snprintf(dst, sizeof(dst), "%s/user/patch", backup_root);
-        if (copy_dir_merge("/user/patch", dst, false, false, &done_bytes, total_bytes) != 0) return -1;
-
-        log_msg("[1/4] Exporting app metadata (/user/appmeta)...");
-        snprintf(dst, sizeof(dst), "%s/user/appmeta", backup_root);
-        if (copy_dir_merge("/user/appmeta", dst, false, false, &done_bytes, total_bytes) != 0) return -1;
-    }
-
-    if (opts->include_dlc) {
-        log_msg("[2/4] Exporting DLCs & licenses (/user/addcont, /user/license)...");
-        snprintf(dst, sizeof(dst), "%s/user/addcont", backup_root);
-        if (copy_dir_merge("/user/addcont", dst, false, false, &done_bytes, total_bytes) != 0) return -1;
-
-        snprintf(dst, sizeof(dst), "%s/user/addcont_meta", backup_root);
-        copy_dir_merge("/user/addcont_meta", dst, false, false, &done_bytes, total_bytes);
-
-        snprintf(dst, sizeof(dst), "%s/user/license", backup_root);
-        copy_dir_merge("/user/license", dst, false, false, &done_bytes, total_bytes);
-    }
-
-    if (opts->include_savedata) {
-        log_msg("[3/4] Exporting user profiles, savedata & trophies...");
-        DIR *dir = opendir("/user/home");
-        if (dir) {
-            struct dirent *entry;
-            char src[1024];
-            while ((entry = readdir(dir)) != NULL) {
-                if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0)
-                    continue;
-
-                snprintf(src, sizeof(src), "/user/home/%s/savedata", entry->d_name);
-                if (path_exists(src)) {
-                    snprintf(dst, sizeof(dst), "%s/user/home/%s/savedata", backup_root, entry->d_name);
-                    if (copy_dir_merge(src, dst, false, false, &done_bytes, total_bytes) != 0) {
-                        closedir(dir);
-                        return -1;
-                    }
-                }
-
-                snprintf(src, sizeof(src), "/user/home/%s/savedata_meta", entry->d_name);
-                if (path_exists(src)) {
-                    snprintf(dst, sizeof(dst), "%s/user/home/%s/savedata_meta", backup_root, entry->d_name);
-                    copy_dir_merge(src, dst, false, false, &done_bytes, total_bytes);
-                }
-
-                snprintf(src, sizeof(src), "/user/home/%s/trophy", entry->d_name);
-                if (path_exists(src)) {
-                    snprintf(dst, sizeof(dst), "%s/user/home/%s/trophy", backup_root, entry->d_name);
-                    copy_dir_merge(src, dst, false, false, &done_bytes, total_bytes);
-                }
-
-                snprintf(src, sizeof(src), "/system_data/savedata/%s/db/user", entry->d_name);
-                if (path_exists(src)) {
-                    snprintf(dst, sizeof(dst), "%s/system_data_ref/savedata/%s/db/user", backup_root, entry->d_name);
-                    copy_dir_merge(src, dst, false, false, &done_bytes, total_bytes);
-                }
+    if(opts->include_savedata || opts->trophies || opts->preferences) {
+        bool found_profile=false;
+        char home_path[320];
+        snprintf(home_path,sizeof home_path,"%s/home",user_source());
+        DIR *home=opendir(home_path);
+        if(!home){int err=errno;scan_problem(home_path,err);errno=err;}
+        if(!home && errno!=ENOENT){ ++skipped; log_msg("Пропуск %s (%d)",home_path,errno); }
+        if(home){
+            for(;;){
+                errno=0;
+                struct dirent *e=readdir(home);
+                if(!e){ if(errno) { ++skipped; log_msg("Ошибка списка /user/home"); } break; }
+                if(!strcmp(e->d_name,".") || !strcmp(e->d_name,"..")) continue;
+                if(!strcmp(profile_id,e->d_name)) found_profile=true;
+                profile_sources(opts,e->d_name);
             }
-            closedir(dir);
+            closedir(home);
+        }
+        if(!*manual_user && !found_profile && profile_id[0]) profile_sources(opts,profile_id);
+    }
+    if(opts->include_media) add_user_source("av_contents");
+    if(!*manual_user && opts->include_sys_dbs) add_source("/system_data/priv/mms","system_data_ref/mms");
+}
+
+// A game and its appmeta share a key. Patches are independently selectable.
+// Profile data always includes the user ID, even for equal title IDs.
+static int group_of(const char *rel){
+    if(!strncmp(rel,"user/home/",10)){
+        const char *part=strchr(rel+10,'/');
+        if(!part) return -1;
+        if(!strncmp(part,"/savedata",9)) return SAVES;
+        return !strcmp(part,"/trophy") ? TROPHIES:PREFERENCES;
+    }
+    if(!strncmp(rel,"user/addcont",12)) return DLC;
+    if(!strcmp(rel,"user/av_contents")) return CAPTURES;
+    if(!strcmp(rel,"system_data_ref/mms")) return DATABASES;
+    if(!strncmp(rel,"system_data_ref/savedata/",25)) return -1;
+    return GAMES;
+}
+static bool make_key(char out[520],int cat,const char *rel,const char *name){
+    int n;
+    if(cat==SAVES || cat==PREFERENCES || cat==TROPHIES){
+        const char *part=strchr(rel+10,'/');
+        n=snprintf(out,520,"%.*s/%s",(int)(part-rel-10),rel+10,cat==PREFERENCES?part+1:name);
+    } else if(cat==GAMES && !strcmp(rel,"user/patch")) n=snprintf(out,520,"patch/%s",name);
+    else n=snprintf(out,520,"%s",name);
+    return n>=0 && n<520;
+}
+static bool accept_path(const char *root,const char *name,unsigned depth){
+    int cat=group_of(root);
+    if(cat<0 || !counts[cat]) return true;
+    char key[520];
+    if(!depth) return make_key(key,cat,root,name) && accepts(cat,key,cat==DLC);
+    if(cat!=DLC || depth!=1) return true;
+    return accepts(DLC,name,false);
+}
+static int compare_items(const void *a,const void *b){
+    const BackupItem *x=a,*y=b;
+    int by_title=strcmp(x->title,y->title);
+    return by_title?by_title:strcmp(x->key,y->key);
+}
+static void add_item(const char *rel,const char *name){
+    char key[520];
+    if(!make_key(key,current,rel,name)){ incomplete=true;return; }
+    for(int i=0;i<item_count;i++) if(!strcmp(items[i].key,key)) return;
+    if(item_count==ITEM_LIMIT){ incomplete=true;return; }
+    BackupItem *it=&items[item_count++];
+    strcpy(it->key,key);
+    it->info_only=(current==GAMES && !strcmp(rel,"user/appmeta")) ||
+                  (current==DLC && !strcmp(rel,"user/addcont_meta")) ||
+                  (current==SAVES && strstr(rel,"/savedata_meta")!=NULL);
+    it->marked=!it->info_only && accepts(current,key,false);
+    it->title[0]=0;
+    if(current==GAMES || current==SAVES || current==DLC){
+        const char *id=current==SAVES || (current==GAMES && !strncmp(key,"patch/",6)) ? strchr(key,'/')+1:key;
+        char path[640];
+        snprintf(path,sizeof path,"%s/appmeta/%.*s/param.sfo",user_source(),(int)strcspn(id,"/"),id);
+        if(!sfo_read_string(path,"TITLE",it->title,sizeof it->title)) it->title[0]=0;
+    }
+}
+static void list_children(const BackupSource *r,const char *prefix){
+    char path[1024];
+    if(snprintf(path,sizeof path,"%s%s%s",r->src,prefix?"/":"",prefix?prefix:"")>=(int)sizeof path){incomplete=true;return;}
+    DIR *d=opendir(path);
+    if(!d){scan_problem(path,errno);return;}
+    for(;;){
+        errno=0;
+        struct dirent *e=readdir(d);
+        if(!e){ if(errno) scan_problem(path,errno); break; }
+        if(!strcmp(e->d_name,".") || !strcmp(e->d_name,"..")) continue;
+        char child[1024],name[520];
+        // A visible directory entry does not imply read access to its contents.
+        bool dir=e->d_type==DT_DIR;
+        if(e->d_type==DT_UNKNOWN){
+            struct stat st;
+            if(snprintf(child,sizeof child,"%s/%s",path,e->d_name)>=(int)sizeof child){incomplete=true;continue;}
+            if(readable_info(child,&st)){
+                scan_problem(child,errno);
+                // Keep visible names. Do not descend into unknown entries.
+                if(current==DLC && !prefix) continue;
+            }else{
+                dir=S_ISDIR(st.st_mode);
+                if(!dir && !S_ISREG(st.st_mode)) continue;
+            }
+        }else if(!dir && e->d_type!=DT_REG) continue;
+        if(current==DLC && !prefix && dir){
+            list_children(r,e->d_name);
+            continue;
+        }
+        if(snprintf(name,sizeof name,"%s%s%s",prefix?prefix:"",prefix?"/":"",e->d_name)>=(int)sizeof name){ incomplete=true;continue; }
+        add_item(r->relative,name);
+    }
+    closedir(d);
+}
+int list_items(int cat){
+    if(cat<0 || cat>=EXTRA) return 0;
+    check_parent(cat);
+    scanning=true;reports=0;incomplete=false;
+    current=cat;
+    item_count=0;
+    BackupOptions opt=backup_options(CATEGORY(cat));
+    collect_sources(&opt);
+    incomplete=incomplete || skipped!=0;
+    for(unsigned i=0;i<source_count;i++){
+        BackupSource *r=&sources[i];
+        if(group_of(r->relative)!=cat) continue;
+
+        if(cat==PREFERENCES) add_item(r->relative,"");
+        else list_children(r,NULL);
+    }
+    scanning=false;
+    qsort(items,item_count,sizeof *items,compare_items);
+    log_msg("Категория %d / папок %u / записей %d",cat+1,source_count,item_count);
+    return item_count;
+}
+bool item_partial(void){return incomplete;}
+const char *item_key(int i){return items[i].key;}
+const char *item_title(int i){return items[i].title;}
+bool item_info_only(int i){return items[i].info_only;}
+bool item_marked(int i){return items[i].marked;}
+int item_total(void){
+    int n=0;
+    for(int i=0;i<item_count;i++) n+=items[i].marked;
+    return n;
+}
+void mark_item(int i){
+    if(i>=0 && i<item_count && !items[i].info_only) items[i].marked=!items[i].marked;
+    if(i==-1){
+        bool on=false;
+        for(int j=0;j<item_count;j++) if(!items[j].info_only && !items[j].marked) on=true;
+        for(int j=0;j<item_count;j++) items[j].marked=on && !items[j].info_only;
+    }
+}
+int apply_items(void){
+    int n=item_total();
+    char (*next)[520]=n?calloc(n,sizeof *next):NULL;
+    if(n && !next) return -1;
+    for(int i=0,j=0;i<item_count;i++) if(items[i].marked) strcpy(next[j++],items[i].key);
+    free(filters[current]);filters[current]=next;counts[current]=n;
+    return n;
+}
+
+static unsigned payload_mask,objects,packages;
+static bool seen[EXTRA][ITEM_LIMIT];
+static bool metadata(const char *r){
+    return !strcmp(r,"user/appmeta") || !strcmp(r,"user/addcont_meta") ||
+           strstr(r,"/savedata_meta")!=NULL || group_of(r)<0;
+}
+static void reset_payload(void){
+    payload_mask=objects=packages=0;
+    memset(seen,0,sizeof seen);
+}
+static void payload(const BackupSource *r,const char *path,uint64_t size){
+    if(!size || metadata(r->relative))return;
+    int cat=group_of(r->relative);
+    const char *part=path+strlen(r->src)+1;
+    size_t n=strcspn(part,"/");
+    if(cat==GAMES){
+        if(!part[n] || (strcmp(part+n+1,"app.pkg") &&
+           (strcmp(r->relative,"user/patch") || strcmp(part+n+1,"patch.pkg"))))return;
+        packages++;
+    }
+    if(cat==DLC && part[n]) n+=1+strcspn(part+n+1,"/");
+    payload_mask|=CATEGORY(cat);
+    if(!counts[cat] || n>=520)return;
+    char name[520],key[520];
+    memcpy(name,part,n);name[n]=0;
+    if(!make_key(key,cat,r->relative,name))return;
+    for(int j=0;j<counts[cat];j++)if(!strcmp(filters[cat][j],key))seen[cat][j]=true;
+}
+static bool complete_selection(const BackupOptions *opt){
+    unsigned required=option_mask(opt);
+    if((required & payload_mask)!=required){
+        log_msg("Нет основных данных выбранной категории. Проверьте источник");
+        return false;
+    }
+    for(int i=0;i<EXTRA;i++)if(required&CATEGORY(i))
+        for(int j=0;j<counts[i];j++)if(!seen[i][j]){
+            log_msg("Нет данных: %s",filters[i][j]);return false;
+        }
+    return true;
+}
+
+// Use the same traversal rules for estimation and copying. Only preset paths
+// may be skipped on a read permission error. Never ignore a destination error.
+static int preset_error(const char *path, int err, bool copying) {
+    if (err==EACCES || err==EPERM) {
+        if(copying) {
+            ++skipped;
+            log_msg("Пропуск %s (%d): %s",error_name(err),err,path);
+        }else ++skipped;
+        return 0;
+    }
+    log_msg("Чтение %s (%d): %s",error_name(err),err,path);
+    return -1;
+}
+
+static int preset_walk(const BackupSource *root,const char *src, const char *dst, unsigned depth,
+                       uint64_t *bytes, uint64_t limit) {
+    unsigned before=packages;
+    if(depth>32) { log_msg("Превышена глубина папок: %s",src); return -1; }
+    DIR *dir=opendir(src);
+    if (!dir) return preset_error(src,errno,dst!=NULL);
+    int rc=0;
+    if(dst && depth && mkdir_p(dst,0700)) {
+        log_msg("Создание папки (%d): %s",errno,dst);
+        closedir(dir);
+        return -1;
+    }
+    for(;;) {
+        errno=0;
+        struct dirent *entry=readdir(dir);
+        if(!entry) {
+            if(errno) { log_msg("Список файлов (%d): %s",errno,src); rc=-1; }
+            break;
+        }
+        const char *name=entry->d_name;
+        if(!strcmp(name,".") || !strcmp(name,"..")) continue;
+        if(depth<=1){
+            const char *key=name;
+            char child[520];
+            if(depth==1 && counts[DLC] && group_of(root->relative)==DLC){
+                if(snprintf(child,sizeof child,"%s/%s",strrchr(src,'/')+1,name)>=(int)sizeof child){rc=-1;break;}
+                key=child;
+            }
+            if(!accept_path(root->relative,key,depth)) continue;
+        }
+        char from[1024], to[1024];
+        if(snprintf(from,sizeof from,"%s/%s",src,name)>=(int)sizeof from ||
+           (dst && snprintf(to,sizeof to,"%s/%s",dst,name)>=(int)sizeof to)) {
+            log_msg("Слишком длинный путь: %s",name); rc=-1; break;
+        }
+        struct stat st;
+        if(readable_info(from,&st)) {
+            if(errno==ELOOP) continue;
+            rc=preset_error(from,errno,dst!=NULL);
+        } else if(S_ISDIR(st.st_mode)) {
+            ++objects;
+            rc=preset_walk(root,from,dst?to:NULL,depth+1,bytes,limit);
+        } else if(S_ISREG(st.st_mode)) {
+            if(st.st_size<0 || *bytes>limit || (uint64_t)st.st_size>limit-*bytes) {
+                log_msg("Размер источника изменился: %s",from); rc=-1; break;
+            }
+            ++objects;
+            payload(root,from,st.st_size);
+            if(!dst) {
+                view_add(root->relative,from+strlen(root->src),(uint64_t)st.st_size);
+                *bytes+=(uint64_t)st.st_size; ++preset_files;
+            }
+            else if(!depth && mkdir_p(dst,0700)){ log_msg("Создание папки (%d): %s",errno,dst);rc=-1; }
+            else rc=copy_file_split_aware(from,to,false,bytes,limit);
+        }
+        if(rc) break;
+    }
+    closedir(dir);
+    if(!rc && depth==1 && group_of(root->relative)==GAMES && !metadata(root->relative) && before==packages){
+        log_msg("Нет пакета игры: %s",src);
+        return -1;
+    }
+    return rc;
+}
+
+BackupOptions backup_options(unsigned mask) {
+    return (BackupOptions){
+        .include_apps=(mask & CATEGORY(GAMES))!=0,
+        .include_savedata=(mask & CATEGORY(SAVES))!=0,
+        .include_media=(mask & CATEGORY(CAPTURES))!=0,
+        .preferences=(mask & CATEGORY(PREFERENCES))!=0,
+        .include_dlc=(mask & CATEGORY(DLC))!=0,
+        .trophies=(mask & CATEGORY(TROPHIES))!=0,
+        .include_sys_dbs=(mask & CATEGORY(DATABASES))!=0,
+        .omit_custom=!(mask & CATEGORY(EXTRA))
+    };
+}
+
+int category_size(int category,uint64_t *size,unsigned *files){
+    *size=0; *files=0;
+    if(category==EXTRA){
+        if(!custom_walk(NULL,size,0)) return -1;
+        *files=custom_file_count();
+        return 0;
+    }
+    BackupOptions opt=backup_options(CATEGORY(category));
+    reset_payload();
+    collect_sources(&opt);
+    for(unsigned i=0;i<source_count;++i)
+        if(preset_walk(&sources[i],sources[i].src,NULL,0,size,UINT64_MAX)) return -1;
+    if(!complete_selection(&opt)){*size=0;return -1;}
+    *files=preset_files;
+    return skipped ? 1:0;
+}
+
+static int create_checked(const char *store, const BackupOptions *opts) {
+    time_t now = time(NULL);
+    struct tm *t = localtime(&now);
+    char slot_name[64];
+    snprintf(slot_name, sizeof(slot_name), "%04d%02d%02d_%02d%02d_00",
+             t ? (t->tm_year + 1900) : 2026,
+             t ? (t->tm_mon + 1) : 11,
+             t ? t->tm_mday : 29,
+             t ? t->tm_hour : 12,
+             t ? t->tm_min : 0);
+
+    char backup_root[1024];
+
+
+    if(!path_exists(store) && mkdir_p(store,0700)){ log_msg("Не удалось создать каталог копий (%d)",errno); return -1; }
+    reset_payload();
+    collect_sources(opts);
+    for(unsigned i=0;i<source_count;++i) {
+        ui_set_progress(NULL,sources[i].src,0,0);
+        if(preset_walk(&sources[i],sources[i].src,NULL,0,&estimate,UINT64_MAX)) return -1;
+    }
+    if(!complete_selection(opts))return BACKUP_NO_INPUT;
+    uint64_t total_bytes=estimate;
+    uint64_t custom_size = 0;
+    if (!opts->omit_custom && !custom_walk(NULL, &custom_size, 0)) return -1;
+    if (UINT64_MAX-total_bytes < custom_size) { log_msg("Слишком большой объём данных"); return -1; }
+    total_bytes += custom_size;
+    uint64_t disk_free = get_free_space(store);
+    int space_error=errno;
+
+    unsigned custom_files=opts->omit_custom ? 0 : custom_file_count();
+    log_msg("Папок по умолчанию: %u, отмечено путей: %d",source_count,opts->omit_custom ? 0 : explorer.picked);
+    log_msg("Файлов: %u, размер: %llu байт",preset_files+custom_files,(unsigned long long)total_bytes);
+    if(space_error) log_msg("statfs: %s (%d), объём неизвестен",error_name(space_error),space_error);
+    else log_msg("Свободно: %llu байт",(unsigned long long)disk_free);
+    if(!preset_files && !custom_files) {
+        log_msg("Нет доступных файлов. Выберите файл в проводнике");
+        return BACKUP_NO_INPUT;
+    }
+    const uint64_t reserve=1024ULL*1024*1024;
+    if(space_error) {
+        if(total_bytes>SMALL_BACKUP_LIMIT || objects>1024 ||
+           (!opts->omit_custom && custom_entry_count()>1024-objects)){
+            log_msg("Место неизвестно. Выберите до 32 МБ и 1024 объектов");
+            return BACKUP_SELECT_SMALL;
+        }
+        if(!opts->confirm_small){
+            log_msg("Файлов: %u, размер: %llu байт",custom_files+preset_files,(unsigned long long)total_bytes);
+            return BACKUP_CONFIRM_SPACE;
+        }
+        log_msg("Подтверждена небольшая выборочная копия");
+    } else if (disk_free <= reserve || total_bytes > disk_free - reserve) {
+        log_msg("Нужно %.2f ГБ с резервом, доступно %.2f ГБ",1.0+total_bytes/1073741824.0,disk_free/1073741824.0);
+        notify_ps4("PKG_BACKUP: Check source files and local free space");
+        return -1;
+    }
+
+    for (int n = 0; ; ++n) {
+        snprintf(slot_name + 14, sizeof(slot_name)-14, "%02d", n);
+        int len = snprintf(backup_root, sizeof(backup_root), "%s/%s", store, slot_name);
+        if (len < 0 || (size_t)len >= sizeof(backup_root)) return -1;
+        if (!mkdir(backup_root, 0700)) break;
+        if (errno != EEXIST || n >= 99) {
+            log_msg("mkdir (%d): %s", errno, backup_root);
+            return -1;
         }
     }
 
-    if (opts->include_media) {
-        log_msg("[4/4] Exporting screenshots & captures (/user/av_contents)...");
-        snprintf(dst, sizeof(dst), "%s/user/av_contents", backup_root);
-        copy_dir_merge("/user/av_contents", dst, false, false, &done_bytes, total_bytes);
-    }
+    notify_ps4("PKG_BACKUP: Backup started (%s)", slot_name);
+    reset_payload();
+    tree_start(backup_root);
+    uint64_t done_bytes = 0;
+    ui_set_progress("BACKUP IN PROGRESS", "Подготовка...", 0, total_bytes);
 
-    if (opts->include_sys_dbs) {
-        log_msg("Saving reference copy of system databases (/system_data/priv/mms)...");
-        snprintf(dst, sizeof(dst), "%s/system_data_ref/mms", backup_root);
-        copy_dir_merge("/system_data/priv/mms", dst, false, false, &done_bytes, total_bytes);
+    for(unsigned i=0;i<source_count;i++){
+        char dst[1024];
+        snprintf(dst,sizeof dst,"%s/%s",backup_root,sources[i].relative);
+        log_msg("Копирование %s",sources[i].src);
+        ui_set_progress(NULL,sources[i].src,done_bytes,total_bytes);
+        if(preset_walk(&sources[i],sources[i].src,dst,0,&done_bytes,estimate)) return -1;
     }
-
-    write_detailed_manifest(backup_root, slot_name, opts);
+    if(done_bytes!=estimate || !complete_selection(opts)){
+        log_msg("Состав или размер файлов изменился. Повторите копирование");
+        return -1;
+    }
+    uint64_t extra = 0;
+    if (!opts->omit_custom && !custom_walk(backup_root, &extra, custom_size)) return -1;
+    if ((!opts->omit_custom && custom_file_count()!=custom_files) || extra != custom_size) { log_msg("Размер файлов изменился за время копирования"); return -1; }
+    done_bytes += extra;
+    if (!done_bytes && !preset_files && !custom_files) {
+        log_msg("Нет доступных файлов для копирования");
+        return -1;
+    }
+    ui_set_progress(NULL,"Проверка SHA-256",0,total_bytes);
+    if(!tree_end(digest) || !verify_tree(backup_root,digest)){
+        log_msg("Ошибка проверки SHA-256. Архив не завершён");return -1;
+    }
+    if (write_detailed_manifest(backup_root, slot_name, opts) != 0) {
+        log_msg("Запись manifest.json (%d): %s",errno,slot_name);
+        return -1;
+    }
     ui_set_progress("BACKUP COMPLETED SUCCESSFULLY", slot_name, total_bytes, total_bytes);
-    log_msg("Backup %s finished! Console data remained 100%% untouched.", slot_name);
+    if(skipped){
+        log_msg("Копия %s / пропущено: %u",slot_name,skipped);
+        notify_ps4("PS4 Backup: partial copy (%s)",slot_name);
+        return 1;
+    }
+    log_msg("%s",backup_root);
     notify_ps4("PKG_BACKUP: Backup completed (%s)", slot_name);
     return 0;
 }
 
-static void register_packages_in_dir(const char *dir_path, const char *pkg_filename) {
-    DIR *dir = opendir(dir_path);
-    if (!dir) return;
-
-    struct dirent *entry;
-    char pkg_path[1024];
-
-    while ((entry = readdir(dir)) != NULL) {
-        if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0)
-            continue;
-
-        snprintf(pkg_path, sizeof(pkg_path), "%s/%s/%s", dir_path, entry->d_name, pkg_filename);
-        if (path_exists(pkg_path)) {
-            log_msg("Registering %s/%s in PS4 database...", entry->d_name, pkg_filename);
-            int ret = fn_AppInstallPkg(pkg_path, NULL);
-            if (ret != 0) {
-                log_msg("WARN: sceAppInstUtilAppInstallPkg returned 0x%08X for %s", ret, pkg_path);
-            }
-        }
-    }
-    closedir(dir);
+int backup_create(const char *store,const BackupOptions *opts){
+    int rc=create_checked(store,opts);
+    tree_reset();
+    return rc;
 }
 
-int backup_restore_non_destructive(const char *usb_root, const char *backup_name,
-                                   const char *target_uid, const BackupOptions *opts) {
-    char backup_root[1024];
-    snprintf(backup_root, sizeof(backup_root), "%s/PS4/EXPORT/BACKUP/%s", usb_root, backup_name);
+// Never create the mount point itself. Check each component without following links.
+static bool directory(const char *path) {
+    struct stat s;
+    return !readable_info(path, &s) && S_ISDIR(s.st_mode);
+}
 
-    if (!path_exists(backup_root)) {
-        log_msg("ERR: Backup slot not found: %s", backup_root);
-        return -1;
+static bool usb_base(const char *usb, char path[128], bool create) {
+    if (!usb[0] || strlen(usb) >= 64 || !directory(usb)) return false;
+    strcpy(path, usb);
+    const char *parts[] = {"/PS4", "/EXPORT", "/BACKUP"};
+    for (int i=0; i<3; ++i) {
+        strcat(path, parts[i]);
+        if (create && mkdir(path, 0700) && errno != EEXIST) return false;
+        if (!directory(path)) return false;
     }
+    return true;
+}
 
-    uint64_t total_bytes = get_dir_size(backup_root);
-    uint64_t hdd_free = get_free_space("/user");
+int usb_slots(const char *usb, char slots[][64], int limit) {
+    char base[128];
+    return usb_base(usb, base, false) ? scan_backups(base, slots, limit) : 0;
+}
 
-    if (hdd_free > 0 && total_bytes > hdd_free) {
-        log_msg("ERR: Not enough free space on PS4 HDD (/user)!");
-        notify_ps4("PKG_BACKUP: Not enough PS4 HDD space!");
-        return -1;
-    }
+static bool join_path(char out[1024], const char *parent, const char *name) {
+    int len = snprintf(out, 1024, "%s/%s", parent, name);
+    return len > 0 && len < 1024;
+}
 
-    notify_ps4("PKG_BACKUP: Non-destructive restore started...");
-    log_msg("Starting NON-DESTRUCTIVE MERGE from %s", backup_name);
-    log_msg("Existing games, profiles, and saves will NOT be deleted.");
-
-    uint64_t done_bytes = 0;
-    ui_set_progress("NON-DESTRUCTIVE RESTORE (MERGE MODE)", "Initializing...", 0, total_bytes);
-
-    char src[1024];
-
-    // 1. Restore applications, patches, and metadata without wiping existing games
-    if (opts->include_apps) {
-        log_msg("[1/4] Restoring games & patches (handling split chunks if any)...");
-
-        snprintf(src, sizeof(src), "%s/user/app", backup_root);
-        if (copy_dir_merge(src, "/user/app", false, true, &done_bytes, total_bytes) != 0) return -1;
-
-        snprintf(src, sizeof(src), "%s/user/patch", backup_root);
-        if (copy_dir_merge(src, "/user/patch", false, true, &done_bytes, total_bytes) != 0) return -1;
-
-        snprintf(src, sizeof(src), "%s/user/appmeta", backup_root);
-        copy_dir_merge(src, "/user/appmeta", false, true, &done_bytes, total_bytes);
-
-        if (init_app_inst_util()) {
-            register_packages_in_dir("/user/app", "app.pkg");
-            register_packages_in_dir("/user/patch", "patch.pkg");
-        } else {
-            log_msg("WARN: AppInstUtil unavailable; rebuild DB in Safe Mode to show restored icons.");
-        }
-    }
-
-    // 2. Merge DLCs and RIF licenses without deleting existing ones
-    if (opts->include_dlc) {
-        log_msg("[2/4] Merging DLCs & licenses (/user/addcont, /user/license)...");
-        snprintf(src, sizeof(src), "%s/user/addcont", backup_root);
-        copy_dir_merge(src, "/user/addcont", false, true, &done_bytes, total_bytes);
-
-        snprintf(src, sizeof(src), "%s/user/addcont_meta", backup_root);
-        copy_dir_merge(src, "/user/addcont_meta", false, true, &done_bytes, total_bytes);
-
-        snprintf(src, sizeof(src), "%s/user/license", backup_root);
-        copy_dir_merge(src, "/user/license", false, true, &done_bytes, total_bytes);
-    }
-
-    // 3. Merge savedata & trophies into matching user OR active user profile (with .bak protection)
-    if (opts->include_savedata) {
-        log_msg("[3/4] Merging savedata & trophies (existing files preserved as .bak)...");
-        char users_dir[1024];
-        snprintf(users_dir, sizeof(users_dir), "%s/user/home", backup_root);
-        DIR *dir = opendir(users_dir);
-        if (dir) {
-            struct dirent *entry;
-            char dst[1024];
-            while ((entry = readdir(dir)) != NULL) {
-                if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0)
-                    continue;
-
-                // Use same User ID if it exists locally; otherwise remap to current active User ID
-                char local_user_check[512];
-                snprintf(local_user_check, sizeof(local_user_check), "/user/home/%s", entry->d_name);
-                const char *dest_uid = path_exists(local_user_check) ? entry->d_name : target_uid;
-
-                log_msg("Merging backup user %s -> local user %s...", entry->d_name, dest_uid);
-
-                snprintf(src, sizeof(src), "%s/%s/savedata", users_dir, entry->d_name);
-                snprintf(dst, sizeof(dst), "/user/home/%s/savedata", dest_uid);
-                if (copy_dir_merge(src, dst, true, true, &done_bytes, total_bytes) != 0) {
-                    closedir(dir);
-                    return -1;
-                }
-
-                snprintf(src, sizeof(src), "%s/%s/savedata_meta", users_dir, entry->d_name);
-                snprintf(dst, sizeof(dst), "/user/home/%s/savedata_meta", dest_uid);
-                copy_dir_merge(src, dst, true, true, &done_bytes, total_bytes);
-
-                snprintf(src, sizeof(src), "%s/%s/trophy", users_dir, entry->d_name);
-                snprintf(dst, sizeof(dst), "/user/home/%s/trophy", dest_uid);
-                copy_dir_merge(src, dst, false, true, &done_bytes, total_bytes);
+// First pass sizes the archive. Second pass preserves existing .partNNN files verbatim.
+static bool walk_slot(const char *src, const char *dst, unsigned depth,
+                      uint64_t *bytes, uint64_t total) {
+    if (depth > 32 || !directory(src)) return false;
+    DIR *dir = opendir(src);
+    if (!dir) return false;
+    bool ok = false;
+    for (;;) {
+        errno = 0;
+        struct dirent *entry = readdir(dir);
+        if (!entry) { ok = errno == 0; break; }
+        const char *name = entry->d_name;
+        if (!strcmp(name, ".") || !strcmp(name, "..") ||
+            (!depth && !strcmp(name, "manifest.json"))) continue;
+        if (!depth && (!strcasecmp(name, "manifest.json") || !strcasecmp(name, ".manifest.tmp"))) break;
+        char from[1024], to[1024];
+        struct stat st;
+        if (!join_path(from, src, name) || readable_info(from, &st) ||
+            (dst && !join_path(to, dst, name))) break;
+        if (S_ISDIR(st.st_mode)) {
+            if ((dst && mkdir(to, 0700)) ||
+                !walk_slot(from, dst ? to : NULL, depth+1, bytes, total)) break;
+        } else if (S_ISREG(st.st_mode) && st.st_size >= 0 &&
+                   (uint64_t)st.st_size <= FAT32_SPLIT_CHUNK_SIZE) {
+            if (!dst) {
+                if (UINT64_MAX - *bytes < (uint64_t)st.st_size) break;
+                if(!tree_read(from,st.st_size))break;
+                if(view.active) view_add("",from+strlen(view.root)+1,(uint64_t)st.st_size);
+                *bytes += st.st_size;
+            } else {
+                if ((uint64_t)st.st_size > total - *bytes || !readable_info(to, &st) || errno != ENOENT) break;
+                if (copy_file_split_aware(from, to, false, bytes, total) || *bytes > total) break;
             }
-            closedir(dir);
+        } else break;
+    }
+    closedir(dir);
+    return ok;
+}
+
+static bool hash_tree(const char *root,char actual[65]){
+    uint64_t bytes=0;
+    tree_start(root);
+    bool ok=walk_slot(root,NULL,0,&bytes,0) && tree_end(actual);
+    tree_reset();
+    return ok;
+}
+static bool verify_tree(const char *root,const char *expected){
+    char actual[65];
+    return hash_tree(root,actual) && !strcmp(actual,expected);
+}
+// Accept only the fixed header emitted by this writer. Old V2 archives
+// can be viewed but cannot be certified against a missing baseline.
+static int read_digest(const char *root,char hash[65]){
+    char path[1024],line[192];
+    struct stat st;
+    if(!join_path(path,root,"manifest.json") || readable_info(path,&st) ||
+       !S_ISREG(st.st_mode) || st.st_size<64 || st.st_size>16777216)return 0;
+    FILE *f=fopen(path,"rb");
+    if(!f)return 0;
+    int version=0;
+    if(fgets(line,sizeof line,f) && !strcmp(line,"{\n") && fgets(line,sizeof line,f)){
+        if(!strcmp(line,"  \"format\": \"PS4_NON_DESTRUCTIVE_BACKUP_V2\",\n"))version=2;
+        else if(!strcmp(line,"  \"format\": \"PS4_NON_DESTRUCTIVE_BACKUP_V3\",\n") &&
+                fgets(line,sizeof line,f)){
+            const char prefix[]="  \"tree_sha256\": \"";
+            const char *data=line+sizeof(prefix)-1;
+            if(!strncmp(line,prefix,sizeof(prefix)-1) && strspn(data,"0123456789abcdef")==64 &&
+               !strcmp(data+64,"\",\n")){
+                memcpy(hash,data,64);hash[64]=0;version=3;
+            }
         }
     }
+    if(fseek(f,-3,SEEK_END) || fread(line,1,3,f)!=3 || memcmp(line,"\n}\n",3)) version=0;
+    fclose(f);
+    return version;
+}
 
-    // 4. Merge media captures
-    if (opts->include_media) {
-        log_msg("[4/4] Merging screenshots & captures (/user/av_contents)...");
-        snprintf(src, sizeof(src), "%s/user/av_contents", backup_root);
-        copy_dir_merge(src, "/user/av_contents", false, true, &done_bytes, total_bytes);
+const char *transfer_slot(const char *usb, const char *name, bool importing) {
+    char base[128], src[1024], dst[1024], manifest[1024], temp[1024], final[1024];
+    if (!slot_name_ok(name) || !usb_base(usb, base, !importing))
+        return "Проверьте USB и нажмите треугольник";
+    if (importing && !directory(BACKUP_DIR) && mkdir_p(BACKUP_DIR,0700)) return "Не удалось создать локальный архив";
+    if (!directory(BACKUP_DIR)) return "Локальный архив недоступен";
+    const char *target = importing ? BACKUP_DIR : base;
+    if (!join_path(src, importing ? base : BACKUP_DIR, name) || !directory(src) ||
+        !join_path(dst, target, name) || !join_path(manifest, src, "manifest.json") ||
+        !join_path(temp, dst, ".manifest.tmp") || !join_path(final, dst, "manifest.json"))
+        return "Папка копии недоступна";
+    struct stat st;
+    if (!readable_info(dst, &st)) return "Папка уже существует. Перезапись отменена";
+    if (errno != ENOENT || readable_info(manifest, &st) || !S_ISREG(st.st_mode) ||
+        st.st_size <= 0 || st.st_size > 16777216) return "Проверьте manifest.json";
+    char expected[65];
+    int version=read_digest(src,expected);
+    if(!version)return "Неизвестный формат архива";
+    if(version==2 ? !hash_tree(src,expected) : !verify_tree(src,expected))return "Ошибка SHA-256 исходной копии";
+    uint64_t total = st.st_size, done = 0;
+    if (!walk_slot(src, NULL, 0, &total, 0) || total == (uint64_t)st.st_size)
+        return "Пустая копия или ошибка чтения";
+    uint64_t space = get_free_space(target), reserve = importing ? 1073741824ULL : 0;
+    if (space <= reserve || total > space - reserve) return "Недостаточно места или объём неизвестен";
+    if (mkdir(dst, 0700)) return "Не удалось создать папку назначения";
+    if (!walk_slot(src, dst, 0, &done, total)) return "Перенос прерван. Архив не завершён";
+    if (!verify_tree(dst,expected))return "Ошибка SHA-256 после переноса";
+    if (!readable_info(temp, &st) || errno != ENOENT ||
+        !readable_info(final, &st) || errno != ENOENT ||
+        copy_file_split_aware(manifest, temp, false, &done, total) ||
+        done != total || rename(temp, final))
+        return "Перенос прерван. Проверьте неполную папку";
+    return NULL;
+}
+
+bool view_archive(const char *usb,const char *name,bool importing){
+    view_begin();
+    char base[128];
+    uint64_t total=0;
+    bool ok=slot_name_ok(name) && (!importing || usb_base(usb,base,false));
+    if(ok){
+        int n=snprintf(view.root,sizeof view.root,"%s/%s",importing?base:BACKUP_DIR,name);
+        ok=n>0 && n<(int)sizeof view.root && walk_slot(view.root,NULL,0,&total,0);
     }
-
-    ui_set_progress("NON-DESTRUCTIVE RESTORE COMPLETED", backup_name, total_bytes, total_bytes);
-    log_msg("Restore finished! All prior games and saves remain intact.");
-    notify_ps4("PKG_BACKUP: Non-destructive restore finished!");
-    return 0;
+    view.active=false;
+    char expected[65];
+    int version=ok?read_digest(view.root,expected):0;
+    view.legacy=version==2;
+    return ok && view.total && (version==2 || (version==3 && verify_tree(view.root,expected)));
 }
