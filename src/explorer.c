@@ -49,7 +49,9 @@ void browse(const char *path) {
             strcpy(item->path,roots[i]);
             item->dir=true;
         }
-        message("Первые три строки - ярлыки. X открывает папку");
+        DIR *user=opendir("/user");
+        if(user){closedir(user);message("Ярлыки   /   X открывает папку");}
+        else {int err=errno;snprintf(E.message,sizeof E.message,"/user недоступен (%d). Выберите доступную папку или телефон MTP",err);}
         if(!d) return;
     }
     if(!d){

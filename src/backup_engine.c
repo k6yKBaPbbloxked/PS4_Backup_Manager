@@ -164,7 +164,10 @@ bool choose_source(const char *path){
     }
     return false;
 }
+static bool missing;
+bool source_missing(void){return missing;}
 static void check_parent(int category){
+    missing=false;
     const char *path=category==DATABASES?"/system_data":user_source();
     parent_report[0]=0;
     if(category==DATABASES && *manual_user){
@@ -174,6 +177,7 @@ static void check_parent(int category){
     DIR *d=opendir(path);
     if(!d){
         int err=errno;
+        missing=category!=DATABASES;
         snprintf(parent_report,sizeof parent_report,"%s  /  %s (%d)  /  %s",path,error_name(err),err,
                  err==ENOENT?"путь не виден приложению":"папка недоступна");
         return;
