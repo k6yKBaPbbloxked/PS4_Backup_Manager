@@ -4,9 +4,9 @@
 #include <stdio.h>
 #define PATH_CAP 896
 #define PICK_MAX 2048
-typedef struct { char path[PATH_CAP]; bool dir; } Item;
+typedef struct { char path[PATH_CAP]; bool dir; int error; uint64_t size; } Item;
 typedef struct {
-    bool open, mark;
+    bool open, mark, incomplete;
     char cwd[PATH_CAP], message[192];
     int row, count, picked;
     Item items[PICK_MAX];

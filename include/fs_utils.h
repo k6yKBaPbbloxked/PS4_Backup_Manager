@@ -13,6 +13,7 @@ int probe_write(const char *path);
 
 #define BACKUP_DIR "/data/PS4BACKUP"
 struct stat;
+int file_info(int fd,struct stat *st);
 int readable_info(const char *path, struct stat *info);
 const char *storage_step(void);
 const char *error_name(int code);
