@@ -28,7 +28,7 @@ extern char k_get_td[];
 
 uintptr_t jbc_krw_get_td(void)
 {
-    return jbc_krw_kcall((uintptr_t)k_get_td);
+    return jbc_krw_kcall((uintptr_t)k_get_td, (uint64_t)0, (uint64_t)0, (uint64_t)0, (uint64_t)0, (uint64_t)0, (uint64_t)0);
 }
 
 static int have_mira = -1;
@@ -99,7 +99,7 @@ int jbc_krw_memcpy(uintptr_t dst, uintptr_t src, size_t sz, KmemKind kind)
         return -1;
     if(check_mira())
         return kcpy_mira(dst, src, sz);
-    jbc_krw_kcall((uintptr_t)k_kcpy, dst, src, sz);
+    jbc_krw_kcall((uintptr_t)k_kcpy, dst, src, sz, (uint64_t)0, (uint64_t)0, (uint64_t)0);
     return 0;
 }
 
