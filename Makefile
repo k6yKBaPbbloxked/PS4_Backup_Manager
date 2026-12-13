@@ -8,8 +8,8 @@ endif
 TITLE        := PS4 Custom Backup
 TITLE_ID     := CUSA99001
 CONTENT_ID   := IV0000-$(TITLE_ID)_00-CUSTOMBACKUP0000
-VERSION      := 01.19
-PKG_NAME     := PS4_Custom_Backup.pkg
+VERSION      := 01.20
+PKG_NAME     := PS4BACKUP.pkg
 
 CC           := clang
 LD           := ld.lld
@@ -22,7 +22,9 @@ BUILD_DIR    := build
 ASSETS_DIR   := assets
 
 C_SRCS       := $(wildcard $(SRC_DIR)/*.c)
+JBC_DIR      := ps4-libjbc
 OBJS         := $(patsubst %.c,$(BUILD_DIR)/%.o,$(notdir $(C_SRCS)))
+OBJS         += $(patsubst $(JBC_DIR)/%.c,$(BUILD_DIR)/jbc/%.o,$(wildcard $(JBC_DIR)/*.c))
 
 INCLUDES     := -I$(OO_PS4_TOOLCHAIN)/include -I$(INC_DIR) -Ips4-libjbc
 CFLAGS       := --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables -O2 -Wall $(INCLUDES)
@@ -78,9 +80,8 @@ clean:
 
 .PHONY: all clean
 
-# ps4-libjbc (jailbreak)
-JBC_OBJ := ps4-libjbc/jbc.o
-OBJS += $(JBC_OBJ)
 
-$(JBC_OBJ):
-	$(MAKE) -C ps4-libjbc CC="$(CC)"
+# ps4-libjbc — компилируем проектным $(CC), минуя их gcc-Makefile
+$(BUILD_DIR)/jbc/%.o: $(JBC_DIR)/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -mno-red-zone -ffreestanding -c $< -o $@

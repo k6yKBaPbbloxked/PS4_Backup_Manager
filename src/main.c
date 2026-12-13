@@ -488,8 +488,10 @@ static void handle_input(UiState *state, uint32_t buttons) {
 }
 
 int main(void) {
+    struct jbc_cred cred;
+    jbc_jailbreak_cred(&cred);
     if (!ui_init()) {
-        notify_ps4("PS4 Custom Backup 01.19: VideoOut initialization failed");
+        notify_ps4("PS4 Custom Backup 01.20: VideoOut initialization failed");
         return 1;
     }
     UiState *state = ui_get_state();
