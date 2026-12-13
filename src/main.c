@@ -1,3 +1,4 @@
+#include "jailbreak.h"
 #include "phone.h"
 #include "explorer.h"
 #include "logger.h"

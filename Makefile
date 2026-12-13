@@ -24,7 +24,7 @@ ASSETS_DIR   := assets
 C_SRCS       := $(wildcard $(SRC_DIR)/*.c)
 OBJS         := $(patsubst %.c,$(BUILD_DIR)/%.o,$(notdir $(C_SRCS)))
 
-INCLUDES     := -I$(OO_PS4_TOOLCHAIN)/include -I$(INC_DIR)
+INCLUDES     := -I$(OO_PS4_TOOLCHAIN)/include -I$(INC_DIR) -Ips4-libjbc
 CFLAGS       := --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables -O2 -Wall $(INCLUDES)
 LDFLAGS      := -m elf_x86_64 -pie --script $(OO_PS4_TOOLCHAIN)/link.x \
                 --eh-frame-hdr -L$(OO_PS4_TOOLCHAIN)/lib \
@@ -77,3 +77,10 @@ clean:
 	rm -rf $(BUILD_DIR) $(PKG_NAME) $(CONTENT_ID).pkg
 
 .PHONY: all clean
+
+# ps4-libjbc (jailbreak)
+JBC_OBJ := ps4-libjbc/jbc.o
+OBJS += $(JBC_OBJ)
+
+$(JBC_OBJ):
+	$(MAKE) -C ps4-libjbc CC="$(CC)"
