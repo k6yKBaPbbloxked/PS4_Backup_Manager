@@ -16,15 +16,50 @@
 
 #define COPY_BUF_SIZE (4 * 1024 * 1024) // 4 MB I/O buffer
 
-// Opening a directory alone does not guarantee that its entries can be read.
-DIR *open_folder(const char *path) {
+// PS4 returns a 120-byte FreeBSD record. In the 0.5.4 musl headers,
+// sizeof(mode_t) can move st_size to 80 (the native block count).
+#if defined(PS4_NATIVE_FS) || defined(TEST_NATIVE_STAT)
+static bool sdk_record;
+static void decode_ps4_stat(const unsigned char *raw,struct stat *st){
+    uint16_t mode;
+    uint32_t device,inode;
+    int64_t bytes;
+    memcpy(&device,raw,4);
+    memcpy(&inode,raw+4,4);
+    memcpy(&mode,raw+8,2);
+    memcpy(&bytes,raw+72,8);
+    memset(st,0,sizeof *st);
+    st->st_dev=device;st->st_ino=inode;st->st_mode=mode;st->st_size=bytes;
+}
+#endif
+int file_info(int fd,struct stat *st){
+#ifdef PS4_NATIVE_FS
+    union { struct stat aligned; unsigned char raw[512]; } result={0};
+    if(fstat(fd,&result.aligned))return -1;
+    if(sdk_record)*st=result.aligned;
+    else decode_ps4_stat(result.raw,st);
+    return 0;
+#else
+    return fstat(fd,st);
+#endif
+}
+
+// Keep a no-follow descriptor until the stream's identity has been checked.
+// No speculative readdir/rewind: the caller sees the first record exactly once.
+DIR *open_folder(const char *path){
     int fd=open(path,O_RDONLY|O_DIRECTORY|O_NOFOLLOW);
     if(fd<0)return NULL;
-    DIR *d=fdopendir(fd);
-    if(!d){int e=errno;close(fd);errno=e;return NULL;}
-    errno=0;
-    if(!readdir(d) && errno){int e=errno;closedir(d);errno=e;return NULL;}
-    rewinddir(d);
+    DIR *d=opendir(path);
+    int err=d?0:errno;
+    if(d){
+        struct stat pin,current;
+        if(file_info(fd,&pin) || file_info(dirfd(d),&current))err=errno?errno:EIO;
+        else if(!S_ISDIR(current.st_mode) || pin.st_dev!=current.st_dev ||
+                pin.st_ino!=current.st_ino)err=EIO;
+        if(err){closedir(d);d=NULL;}
+    }
+    close(fd);
+    if(!d)errno=err;
     return d;
 }
 
@@ -44,7 +79,7 @@ int probe_write(const char *path){
 int readable_info(const char *path, struct stat *info) {
     int fd = open(path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW);
     if (fd < 0) return -1;
-    int result = fstat(fd, info);
+    int result = file_info(fd, info);
     int saved = errno;
     close(fd);
     if (result) errno = saved;
@@ -87,6 +122,20 @@ bool prepare_storage(void) {
     step = "write";
     ssize_t n = write(fd,"1",1);
     int failure = n < 0 ? errno : n == 1 ? 0 : EIO;
+    if(!failure){
+        step="fstat";
+        struct stat st;
+        if(file_info(fd,&st))failure=errno?errno:EIO;
+        else if(!S_ISREG(st.st_mode) || st.st_size!=1){
+#ifdef PS4_NATIVE_FS
+            struct stat alt={0};
+            if(!fstat(fd,&alt) && S_ISREG(alt.st_mode) && alt.st_size==1)
+                sdk_record=true;
+            else
+#endif
+                failure=EIO;
+        }
+    }
     if (close(fd) && !failure) { step="close"; failure=errno; }
     if (unlink(probe) && !failure) { step="unlink"; failure=errno; }
     if (failure) { errno=failure; return false; }
@@ -232,7 +281,7 @@ int copy_file_split_aware(const char *src, const char *dst, bool backup_existing
                           uint64_t *global_done, uint64_t global_total) {
     int input = open(src,O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
     struct stat info;
-    if (input < 0 || fstat(input,&info) || !S_ISREG(info.st_mode) || info.st_size < 0) {
+    if (input < 0 || file_info(input,&info) || !S_ISREG(info.st_mode) || info.st_size < 0) {
         int error=errno;
         if (input>=0) close(input);
         log_msg("Чтение: %s (%d) %s",error_name(error),error,src);

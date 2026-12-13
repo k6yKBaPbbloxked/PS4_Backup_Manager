@@ -32,78 +32,97 @@ static int compare(const void *a,const void *b) {
     const Item *x=a,*y=b;
     return x->dir!=y->dir ? (int)y->dir-(int)x->dir : strcasecmp(x->path,y->path);
 }
-void browse(const char *path) {
+static bool listed(const char *path,int n){
+    for(int i=0;i<n;i++)if(!strcmp(E.items[i].path,path))return true;
+    return false;
+}
+static void append_entry(const char *path,bool dir,int error,uint64_t size){
+    Item *it=&E.items[E.count++];
+    strcpy(it->path,path);
+    it->dir=dir;it->error=error;it->size=size;
+}
+static int check_directory(const char *path){
+    DIR *d=open_folder(path);
+    if(!d)return errno?errno:EIO;
+    errno=0;
+    int e=readdir(d)?0:errno;
+    closedir(d);
+    return e;
+}
+static int shortcuts(void){
+    // Probe each location independently, even when / cannot be listed.
+    const char *roots[]={"/data","/user","/mnt","/mnt/usb0","/mnt/usb1","/mnt/usb2",
+                         "/mnt/usb3","/mnt/usb4","/mnt/usb5","/mnt/usb6","/mnt/usb7"};
+    int user_error=0;
+    for(unsigned i=0;i<sizeof roots/sizeof roots[0];i++){
+        int e=check_directory(roots[i]);
+        if(i==1)user_error=e;
+        if(!e)append_entry(roots[i],true,0,0);
+    }
+    if(!listed("/data",E.count)){
+        const char *known[]={BACKUP_DIR,"/data/PS4IMPORT"};
+        for(unsigned j=0;j<2;j++)if(!check_directory(known[j]))append_entry(known[j],true,0,0);
+    }
+    return user_error;
+}
+void browse(const char *path){
     char next[PATH_CAP];
-    snprintf(next,sizeof next,"%s",path);
+    if(!path || path[0]!='/' || strlen(path)>=sizeof next){message("Некорректный путь");return;}
+    strcpy(next,path);
     bool root=!strcmp(next,"/");
     DIR *d=open_folder(next);
-    int fixed=0;
-    if(root){
-        const char *roots[]={"/data","/user","/mnt","/mnt/usb0","/mnt/usb1","/mnt/usb2","/mnt/usb3",
-                             "/mnt/usb4","/mnt/usb5","/mnt/usb6","/mnt/usb7"};
-        E.open=true;E.mark=false;E.row=E.count=0;
-        strcpy(E.cwd,"/");
-        int user_error=0;
-        for(unsigned i=0;i<sizeof roots/sizeof roots[0];i++){
-            DIR *sub=open_folder(roots[i]);
-            if(!sub){if(i==1)user_error=errno;continue;}
-            closedir(sub);
-            Item *item=&E.items[E.count++];
-            strcpy(item->path,roots[i]);item->dir=true;
-        }
-        fixed=E.count;
-        if(user_error) snprintf(E.message,sizeof E.message,"/user  %s (%d)   /   Показаны доступные папки",error_name(user_error),user_error);
-        else message("Чтение каталога /user подтверждено");
-        if(!d)return;
+    int open_error=d?0:errno;
+    if(!d && !root){
+        snprintf(E.message,sizeof E.message,"Открытие  %s (%d)  %.120s",error_name(open_error),open_error,next);
+        log_msg("%s",E.message);return;
     }
-    if(!d){
-        int error=errno;
-        snprintf(E.message,sizeof E.message,"Открытие: %s (%d) %s",error_name(error),error,next);
-        log_msg("%s: %s",E.message,next);
-        return;
-    }
-    strcpy(E.cwd,next);
-    if (!root) E.count=E.row=0;
-    E.mark=false;
-    E.open=true;
-    if (!root && under(E.cwd,BACKUP_DIR))message("Архив только для чтения. Вправо на файле для отправки MTP");
-    else if (!root) message("Список доступен. L1 / F3  Проверить запись временным файлом");
-    int skipped=0, reason=0;
-    for(;;){
+    E.open=true;E.mark=false;E.row=E.count=0;E.incomplete=false;
+    strcpy(E.cwd,next);message("");
+    int user_error=root?shortcuts():0;
+    int fixed=E.count,read_error=0,blocked=0,skipped=0;
+    while(d){
         errno=0;
         struct dirent *entry=readdir(d);
-        if(!entry){ if(errno) message("Ошибка чтения списка"); break; }
-        if(!strcmp(entry->d_name,".") || !strcmp(entry->d_name,"..")) continue;
-        char p[PATH_CAP];
-        struct stat st;
-        if(!child(p,next,entry->d_name)){ message("Слишком длинные пути пропущены"); continue; }
-        if(excluded(p) && strcmp(p,BACKUP_DIR)) continue;
-        if(root && (!strcmp(p,"/data") || !strcmp(p,"/user") || !strcmp(p,"/mnt"))) continue;
-        // Directory listing is independent of permission to read file contents.
-        bool is_dir = entry->d_type == DT_DIR;
-        if(entry->d_type == DT_UNKNOWN){
-            if(readable_info(p,&st)){ reason=errno; skipped++; continue; }
-            if(!S_ISDIR(st.st_mode) && !S_ISREG(st.st_mode)) continue;
-            is_dir=S_ISDIR(st.st_mode);
-        } else if(!is_dir && entry->d_type!=DT_REG) continue;
-        if(root){
-            if(!is_dir)continue;
-            DIR *sub=open_folder(p);
-            if(!sub)continue;
-            closedir(sub);
+        if(!entry){read_error=errno;break;}
+        const char *name=entry->d_name;
+#ifdef PS4_NATIVE_FS
+        if(!entry->d_namlen || entry->d_reclen<=offsetof(struct dirent,d_name)+entry->d_namlen ||
+           name[entry->d_namlen] || strnlen(name,entry->d_namlen)!=entry->d_namlen){
+            read_error=EIO;break;
         }
-        if(E.count==PICK_MAX){ message("Список неполный: показаны первые 2048"); break; }
-        Item *item=&E.items[E.count++];
-        strcpy(item->path,p);
-        item->dir=is_dir;
+#endif
+        if(!*name || !strcmp(name,".") || !strcmp(name,"..") || strchr(name,'/'))continue;
+        if(entry->d_type!=DT_DIR && entry->d_type!=DT_REG && entry->d_type!=DT_UNKNOWN)continue;
+        char p[PATH_CAP];
+        if(!child(p,next,name)){skipped++;continue;}
+        if((excluded(p) && strcmp(p,BACKUP_DIR)) || listed(p,fixed))continue;
+        if(E.count==PICK_MAX){E.incomplete=true;break;}
+        struct stat st;
+        if(readable_info(p,&st)){
+            int err=errno?errno:EIO;
+            if(err==ENOENT || err==ELOOP){skipped++;continue;}
+            append_entry(p,entry->d_type==DT_DIR,err,0);blocked++;continue;
+        }
+        if(!S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode))continue;
+        append_entry(p,S_ISDIR(st.st_mode),0,st.st_size>0?(uint64_t)st.st_size:0);
     }
-    closedir(d);
-    if(skipped){
-        snprintf(E.message,sizeof E.message,"Не удалось проверить: %d (код %d)",skipped,reason);
-        log_msg("%s: %s",E.message,next);
-    }
-
+    if(d && closedir(d) && !read_error)read_error=errno;
     qsort(E.items+fixed,E.count-fixed,sizeof(Item),compare);
+    if(open_error || read_error || skipped || blocked)E.incomplete=true;
+    if(open_error || read_error){
+        int e=open_error?open_error:read_error;
+        snprintf(E.message,sizeof E.message,"%s  %s (%d)  /  Найдено %d",
+                 open_error?"Открытие корня":"Чтение списка",error_name(e),e,E.count);
+    }else if(E.incomplete){
+        snprintf(E.message,sizeof E.message,"Список неполный  /  Недоступно %d  /  Пропущено %d  /  Показано %d",blocked,skipped,E.count);
+    }else if(root && user_error){
+        snprintf(E.message,sizeof E.message,"/user  %s (%d)   /   Показаны доступные пути",error_name(user_error),user_error);
+    }else if(under(next,BACKUP_DIR))message("Архив только для чтения. Вправо на файле для отправки MTP");
+    else if(root)message("Диск PS4   /   Каталог /user доступен");
+    else message("L1 / F3  Проверка записи   /   Влево + X  Отметить");
+    log_msg("Список %s  записей %d  открытие %d  чтение %d  пропущено %d  недоступно %d",
+            next,E.count,open_error,read_error,skipped,blocked);
+    if(root)log_msg("Проверка /user  код %d",user_error);
 }
 bool marked(const char *path) {
     if(under(path,BACKUP_DIR))return false;
@@ -125,6 +144,13 @@ static void add(const char *path){
 }
 void browse_key(uint32_t key){
     message("");
+    if(key & ORBIS_PAD_BUTTON_R1){
+        char selected[PATH_CAP]="";
+        if(E.count)strcpy(selected,E.items[E.row].path);
+        browse(E.cwd);
+        for(int i=0;i<E.count;i++)if(!strcmp(selected,E.items[i].path)){E.row=i;break;}
+        return;
+    }
     if(key & ORBIS_PAD_BUTTON_L1){
         if(under(E.cwd,BACKUP_DIR)){message("Архив только для чтения");return;}
         if(!under(E.cwd,"/data") && !(under(E.cwd,"/mnt") && !strncmp(E.cwd,"/mnt/usb",8) &&
@@ -163,6 +189,7 @@ void browse_key(uint32_t key){
     if(key & ORBIS_PAD_BUTTON_SQUARE){
         if(!strcmp(E.cwd,"/")){ message("Откройте папку для выбора всего содержимого"); return; }
         if(under(E.cwd,BACKUP_DIR)){message("Архив нельзя добавить в копию");return;}
+        if(E.incomplete){message("Неполный список. Выберите по одному или обновите R1");return;}
         if(marked(E.cwd)){ message("Сначала снимите отметку с родительской папки"); return; }
         bool all=true;
         for(int i=0;i<E.count;i++) if(!under(E.items[i].path,BACKUP_DIR) && !marked(E.items[i].path)){ all=false; break; }
@@ -170,6 +197,7 @@ void browse_key(uint32_t key){
         else for(int i=0;i<E.count;i++) add(E.items[i].path);
     } else if(key & ORBIS_PAD_BUTTON_CROSS){
         Item *it=&E.items[E.row];
+        if(it->error){snprintf(E.message,sizeof E.message,"Чтение  %s (%d)   /   R1  Обновить",error_name(it->error),it->error);return;}
         if(it->dir && !E.mark) browse(it->path);
         else if(under(it->path,BACKUP_DIR))message("Архив только для чтения. Вправо на файле для отправки MTP");
         else if(marked(it->path)){
