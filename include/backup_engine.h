@@ -21,6 +21,12 @@ enum Category { GAMES, SAVES, CAPTURES, PREFERENCES, DLC, TROPHIES, DATABASES, E
 #define ALL_CATEGORIES ((1u << CATEGORY_COUNT)-1)
 #define QUICK_SET (CATEGORY(SAVES)|CATEGORY(TROPHIES)|CATEGORY(DATABASES))
 BackupOptions backup_options(unsigned mask);
+#define IMPORT_ROOT "/data/PS4IMPORT"
+#define IMPORT_LIMIT 32
+typedef struct { char paths[IMPORT_LIMIT][256]; int count,error; bool partial; } ImportList;
+extern ImportList imports;
+void discover_imports(void);
+bool use_import(int row);
 const char *user_source(void);
 bool choose_source(const char *path);
 bool source_missing(void);

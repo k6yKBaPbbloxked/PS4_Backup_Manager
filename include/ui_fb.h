@@ -14,7 +14,9 @@ typedef struct {
     int category;
     int row, item_rows;
     bool picking;
-    bool source_picker;
+    bool source_picker, import_picker;
+    int import_row,ftp_row;
+    bool ftp_view;
     bool preview, archived, preview_ok;
     int cursor;
     char preview_usb[64];
@@ -22,7 +24,7 @@ typedef struct {
     bool review_space_unknown;
     uint64_t sizes[CATEGORY_COUNT], sum;
     unsigned files[CATEGORY_COUNT];
-    bool writable, db_readable;
+    bool writable, db_readable, system_readable;
     char usb_path[64];
     uint64_t disk_free_bytes;
     char active_user_name[64];

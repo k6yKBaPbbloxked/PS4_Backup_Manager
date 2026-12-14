@@ -1,0 +1,97 @@
+#include "backup_engine.h"
+#include "explorer.h"
+#include <orbis/Pad.h>
+#include "fs_utils.h"
+#include "ui_fb.h"
+#include <errno.h>
+#include <stdio.h>
+#include <assert.h>
+#include <string.h>
+#include <sys/statfs.h>
+#include <unistd.h>
+#include <sys/stat.h>
+void log_msg(const char *fmt, ...){}
+void notify_ps4(const char *fmt, ...){}
+void ui_set_progress(const char *a,const char*b,uint64_t d,uint64_t t){}
+int unknown;
+int __real_statfs(const char*,struct statfs*);
+int __wrap_statfs(const char *p,struct statfs *s){
+ if(unknown){errno=EPERM;return -1;}return __real_statfs(p,s);
+}
+static void put(const char *path,const char *data){
+ FILE*f=fopen(path,"wb");assert(f);fputs(data,f);fclose(f);
+}
+int main(void){
+ char root[256];assert(getcwd(root,sizeof root));assert(prepare_storage());
+ assert(!probe_write(root));
+ assert(!open_folder("missing") && errno==ENOENT);
+ assert(!symlink(".","shortcut") && !open_folder("shortcut"));unlink("shortcut");
+ char base[512];snprintf(base,sizeof base,"%s/disk",root);
+ assert(!mkdir("disk",0700));
+ browse(base);assert(explorer.open && !explorer.count && !explorer.incomplete);
+ put("disk/файл","123456");
+ browse_key(ORBIS_PAD_BUTTON_R1);assert(explorer.count==1 && explorer.items[0].size==6);
+ assert(!mkdir("disk/sub",0700));assert(!symlink("sub","disk/link"));
+ browse_key(ORBIS_PAD_BUTTON_R1);
+ assert(explorer.count==2 && explorer.row==1 && explorer.items[0].dir);
+ browse_key(ORBIS_PAD_BUTTON_UP);browse_key(ORBIS_PAD_BUTTON_CROSS);
+ assert(!explorer.count && strstr(explorer.cwd,"/sub"));
+ browse_key(ORBIS_PAD_BUTTON_CIRCLE);assert(explorer.row==0 && explorer.count==2);
+ assert(!rmdir("disk/sub"));browse_key(ORBIS_PAD_BUTTON_CROSS);
+ assert(!strcmp(explorer.cwd,base) && strstr(explorer.message,"ENOENT"));
+ browse_key(ORBIS_PAD_BUTTON_R1);assert(explorer.count==1 && !explorer.items[0].dir);
+ puts("PASS: empty folder, single file, refresh, UTF-8, symlink, parent, vanished folder");
+ BackupOptions o=backup_options(CATEGORY(GAMES));
+ assert(!mkdir_p("user/appmeta/CUSA00123",0700));put("user/appmeta/CUSA00123/icon0.png","meta");
+ assert(choose_source(root));assert(list_items(GAMES)==1);
+ assert(item_info_only(0));assert(backup_create(BACKUP_DIR,&o)<0);
+ assert(!mkdir_p("user/app/CUSA00123",0700));put("user/app/CUSA00123/app.pkg","abcdef");
+ assert(list_items(GAMES)==1); assert(apply_items()==1);
+ uint64_t bytes;unsigned files;assert(!category_size(GAMES,&bytes,&files) && bytes==10 && files==2);
+ unknown=1;assert(backup_create(BACKUP_DIR,&o)==BACKUP_CONFIRM_SPACE);
+ o.confirm_small=true;assert(!backup_create(BACKUP_DIR,&o));unknown=0;
+ char slots[8][64],f[1024];assert(scan_backups(BACKUP_DIR,slots,8)==1);
+ snprintf(f,sizeof f,"%s/%s/user/app/CUSA00123/app.pkg",BACKUP_DIR,slots[0]);
+ assert(!mkdir("usb",0700));assert(view_archive("",slots[0],false));
+ put(f,"ABCDEF");assert(!view_archive("",slots[0],false));assert(transfer_slot("usb",slots[0],false));
+ assert(!unlink(f));assert(!view_archive("",slots[0],false));assert(transfer_slot("usb",slots[0],false));
+ put(f,"abcdef");assert(!transfer_slot("usb",slots[0],false));assert(view_archive("usb",slots[0],true));
+ assert(transfer_slot("usb",slots[0],false));
+ assert(!unlink("user/app/CUSA00123/app.pkg"));assert(backup_create(BACKUP_DIR,&o)<0);
+ assert(!mkdir_p("user/home/01/savedata_meta/CUSA00123",0700));put("user/home/01/savedata_meta/CUSA00123/icon","meta");
+ o=backup_options(CATEGORY(SAVES));assert(backup_create(BACKUP_DIR,&o)<0);
+ assert(!mkdir_p("user/home/01/savedata/CUSA00123",0700));put("user/home/01/savedata/CUSA00123/data","abc");
+ assert(!backup_create(BACKUP_DIR,&o));
+ assert(!mkdir_p("user/addcont_meta/CUSA00123/item",0700));put("user/addcont_meta/CUSA00123/item/info","info");
+ o=backup_options(CATEGORY(DLC));assert(backup_create(BACKUP_DIR,&o)<0);
+ assert(!mkdir_p("user/addcont/CUSA00123/item",0700));put("user/addcont/CUSA00123/item/content","abc");
+ assert(!backup_create(BACKUP_DIR,&o));
+ FILE *big=fopen("user/addcont/CUSA00123/item/content","wb");assert(big);
+ assert(!ftruncate(fileno(big),9000000));assert(!fclose(big));
+ assert(!backup_create(BACKUP_DIR,&o));
+ assert(!mkdir_p("usb/PS4/EXPORT/BACKUP/20000101_0101_00",0700));
+ put("usb/PS4/EXPORT/BACKUP/20000101_0101_00/manifest.json","{\n  \"format\": \"PS4_NON_DESTRUCTIVE_BACKUP_V2\",\n  \"titles\": []\n}\n");
+ put("usb/PS4/EXPORT/BACKUP/20000101_0101_00/test","old format");
+ assert(view_archive("usb","20000101_0101_00",true) && view.legacy);
+ assert(!transfer_slot("usb","20000101_0101_00",true));
+ discover_imports();assert(!imports.error && !imports.count);
+ assert(!mkdir_p(IMPORT_ROOT "/DCIM/phone/user/home/02/savedata/CUSA00222",0700));
+ put(IMPORT_ROOT "/DCIM/phone/user/home/02/savedata/CUSA00222/data","save");
+ assert(!mkdir_p(IMPORT_ROOT "/DCIM/phone/user/app/CUSA00222",0700));
+ put(IMPORT_ROOT "/DCIM/phone/user/app/CUSA00222/app.pkg","game");
+ assert(!mkdir_p(IMPORT_ROOT "/DCIM/phone/user/addcont/CUSA00222/A",0700));
+ put(IMPORT_ROOT "/DCIM/phone/user/addcont/CUSA00222/A/file","dlc");
+ assert(!mkdir_p(IMPORT_ROOT "/other/app/CUSA00999",0700));
+ put(IMPORT_ROOT "/other/app/CUSA00999/app.pkg","exclude");
+ assert(!symlink("other",IMPORT_ROOT "/alias"));
+ discover_imports();assert(imports.count==2 && !use_import(2));
+ assert(use_import(0) && !strcmp(user_source(),IMPORT_ROOT "/DCIM/phone/user"));
+ assert(list_items(GAMES)==1 && list_items(SAVES)==1 && list_items(DLC)==1);
+ assert(!rename(IMPORT_ROOT "/other",IMPORT_ROOT "/gone") && !use_import(1));
+ assert(!strcmp(user_source(),IMPORT_ROOT "/DCIM/phone/user"));
+ o=backup_options(CATEGORY(GAMES)|CATEGORY(SAVES)|CATEGORY(DLC));
+ assert(!backup_create(BACKUP_DIR,&o));
+ assert(get_file_size(IMPORT_ROOT "/DCIM/phone/user/app/CUSA00222/app.pkg")==4);
+ puts("PASS: discover imports, choose one of two, recheck vanished source, export games/saves/DLC");
+ puts("PASS: missing payload, changed bytes, deleted file, USB, duplicate slot, unknown space, saves, DLC, split");
+}

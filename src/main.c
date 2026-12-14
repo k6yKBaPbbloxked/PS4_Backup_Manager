@@ -1,4 +1,5 @@
-#include "jailbreak.h"
+#include "system_access.h"
+#include "ftp_import.h"
 #include "phone.h"
 #include "explorer.h"
 #include "logger.h"
@@ -7,6 +8,7 @@
 #include "ui_fb.h"
 #include <stdio.h>
 #include <errno.h>
+#include <time.h>
 #include <dirent.h>
 #include <string.h>
 #include <orbis/Pad.h>
@@ -65,6 +67,7 @@ static uint32_t key_action(const OrbisKeyboardData *keys) {
             if(explorer.open && (keys->mods & (ORBIS_KEYBOARD_MOD_LEFT_CTRL|ORBIS_KEYBOARD_MOD_RIGHT_CTRL)))
                 action=ORBIS_PAD_BUTTON_SQUARE;
             break;
+        case ORBIS_KEYBOARD_KEY_F4: if(explorer.open || ui_get_state()->choosing)action=ORBIS_PAD_BUTTON_R1;break;
         case ORBIS_KEYBOARD_KEY_F3: if(explorer.open)action=ORBIS_PAD_BUTTON_L1;break;
         case ORBIS_KEYBOARD_KEY_F2:
             action=ORBIS_PAD_BUTTON_SQUARE;
@@ -117,7 +120,7 @@ static void refresh(UiState *state) {
     find_usb_mount(state->usb_path, sizeof(state->usb_path));
     scan_drive(state);
     if (state->usb_path[0]) log_msg("USB: %s", state->usb_path);
-    if (state->writable) log_msg(BACKUP_DIR ": тест записи пройден");
+    if (state->writable) log_msg(BACKUP_DIR ": запись и размер 1 Б проверены");
     if (state->writable && !state->disk_free_bytes) log_msg("statfs: свободное место не подтверждено");
     state->db_readable = can_read_db();
     const char *msg = state->db_readable ? "app.db: чтение доступно" : "app.db: чтение не подтверждено";
@@ -264,7 +267,78 @@ static void suggest_source(int category){
     browse("/data/PS4IMPORT");
 }
 
+static void import_menu(UiState *s){
+    discover_imports();
+    s->import_picker=true;s->import_row=0;s->ftp_view=false;
+    for(int i=0;i<imports.count;i++)
+        if(!strcmp(imports.paths[i],user_source()))s->import_row=i;
+}
+static int transfer_pad=-1;
+static bool transfer_progress(uint64_t done,uint64_t total){
+    static time_t last;
+    OrbisPadData data={0};
+    if(transfer_pad>=0 && !scePadReadState(transfer_pad,&data) && data.connected &&
+       (data.buttons&ORBIS_PAD_BUTTON_CIRCLE))return false;
+    if(keyboard>=0 && (keyboard_poll(1)&ORBIS_PAD_BUTTON_CIRCLE))return false;
+    time_t now=time(NULL);
+    if(!done || now!=last){
+        UiState *s=ui_get_state();
+        snprintf(s->status,sizeof s->status,"FTP   %.1f / %.1f МБ    Круг или Esc   Отмена",done/1048576.0,total/1048576.0);
+        ui_render();
+        last=now;
+    }
+    return true;
+}
 static void choose_categories(UiState *s,uint32_t buttons){
+    if(s->import_picker){
+        int n=imports.count;
+        if(buttons & ORBIS_PAD_BUTTON_SQUARE){
+            s->ftp_view=false;
+            snprintf(s->status,sizeof s->status,"FTP 127.0.0.1:2121   /   Проверка папки импорта...");
+            ui_render();
+            discover_imports();
+            char result[160];
+            bool ok=ftp_import_list(result,sizeof result);
+            s->ftp_view=ok;s->ftp_row=0;s->import_row=0;
+            if(!ok)snprintf(s->status,sizeof s->status,"%s",result);
+            log_msg("%s",result);
+            return;
+        }
+        if(s->ftp_view){
+            if(buttons & ORBIS_PAD_BUTTON_CIRCLE)import_menu(s);
+            else if((buttons & ORBIS_PAD_BUTTON_CROSS) && ftp_listing.count){
+                snprintf(s->status,sizeof s->status,"FTP   Подготовка копии...");
+                ui_render();
+                ftp_copy(s->ftp_row,s->status,sizeof s->status,transfer_progress);
+                log_msg("%s",s->status);
+            }
+            else if((buttons & ORBIS_PAD_BUTTON_UP) && s->ftp_row>0)s->ftp_row--;
+            else if((buttons & ORBIS_PAD_BUTTON_DOWN) && s->ftp_row+1<ftp_listing.count)s->ftp_row++;
+            else if(buttons & ORBIS_PAD_BUTTON_RIGHT){
+                s->ftp_view=s->import_picker=false;s->source_picker=true;
+                browse(IMPORT_ROOT);
+            }
+            return;
+        }
+        if(buttons & ORBIS_PAD_BUTTON_CIRCLE)s->import_picker=false;
+        else if(buttons & ORBIS_PAD_BUTTON_R1)import_menu(s);
+        else if(buttons & ORBIS_PAD_BUTTON_RIGHT){
+            s->import_picker=false;s->source_picker=true;
+            browse("/");
+            if(!imports.error)browse(IMPORT_ROOT);
+        }else if(n){
+            if(buttons&ORBIS_PAD_BUTTON_UP)s->import_row=(s->import_row+n-1)%n;
+            else if(buttons&ORBIS_PAD_BUTTON_DOWN)s->import_row=(s->import_row+1)%n;
+            else if(buttons&ORBIS_PAD_BUTTON_CROSS){
+                if(!use_import(s->import_row)){
+                    import_menu(s);snprintf(s->status,sizeof s->status,"Папка недоступна. Список обновлён");return;
+                }
+                s->import_picker=false;s->category=0;s->mask&=CATEGORY(EXTRA);
+            }
+        }
+        return;
+    }
+    if(!s->reviewing && !s->picking && (buttons&ORBIS_PAD_BUTTON_R1)){import_menu(s);return;}
     if(s->picking){
         int n=s->item_rows;
         if(buttons & (ORBIS_PAD_BUTTON_CIRCLE|ORBIS_PAD_BUTTON_LEFT)) s->picking=false;
@@ -329,6 +403,7 @@ static void choose_categories(UiState *s,uint32_t buttons){
     else if(buttons&ORBIS_PAD_BUTTON_SQUARE) {
         clear_filters();
         unsigned all=ALL_CATEGORIES & ~(explorer.picked ? 0u : CATEGORY(EXTRA));
+        if(strcmp(user_source(),"/user"))all&=~CATEGORY(DATABASES);
         s->mask=s->mask==all ? 0:all;
     } else if(buttons&ORBIS_PAD_BUTTON_TRIANGLE){clear_filters(); s->mask=QUICK_SET;}
     else if((buttons&ORBIS_PAD_BUTTON_OPTIONS) ||
@@ -403,7 +478,9 @@ static void handle_input(UiState *state, uint32_t buttons) {
         return;
     }
     state->status[0] = 0;
-    if(explorer.open && phone_active()){
+    if(explorer.open && !phone_active() && (buttons&ORBIS_PAD_BUTTON_R1)){
+        browse_key(ORBIS_PAD_BUTTON_R1);
+    }else if(explorer.open && phone_active()){
         phone_key(buttons);
     }else if(explorer.open && !state->source_picker && !strcmp(explorer.cwd,"/") && (buttons & ORBIS_PAD_BUTTON_SQUARE)){
         phone_start();
@@ -413,7 +490,7 @@ static void handle_input(UiState *state, uint32_t buttons) {
                 state->source_picker=false;
                 explorer.open=false;
                 state->mask&=CATEGORY(EXTRA);
-                open_list(state);
+                if(state->picking)open_list(state);
             }else snprintf(explorer.message,sizeof explorer.message,"Откройте папку с app, appmeta, home или addcont");
         }else if(buttons&ORBIS_PAD_BUTTON_TRIANGLE){
             state->source_picker=false;explorer.open=false;
@@ -422,7 +499,8 @@ static void handle_input(UiState *state, uint32_t buttons) {
         else if(buttons&(ORBIS_PAD_BUTTON_CROSS|ORBIS_PAD_BUTTON_RIGHT)) browse_key(ORBIS_PAD_BUTTON_RIGHT);
         if(!explorer.open) state->source_picker=false;
     }else if(explorer.open && (buttons&ORBIS_PAD_BUTTON_RIGHT) && explorer.count && !explorer.items[explorer.row].dir){
-        phone_send(explorer.items[explorer.row].path);
+        if(explorer.items[explorer.row].error)browse_key(ORBIS_PAD_BUTTON_CROSS);
+        else phone_send(explorer.items[explorer.row].path);
     }else if (explorer.open) {
         if ((buttons & ORBIS_PAD_BUTTON_OPTIONS) && explorer.picked) {
             explorer.open = false;
@@ -471,6 +549,10 @@ static void handle_input(UiState *state, uint32_t buttons) {
             state->category=0;
             clear_filters();
             state->mask=explorer.picked ? CATEGORY(EXTRA) : 0;
+            state->picking=false;
+            DIR *active=open_folder(user_source());
+            if(active)closedir(active);
+            else if(!explorer.picked)import_menu(state);
         }
         else if ((state->menu_index == ARCHIVE || state->menu_index == IMPORT_USB) && state->backup_slot_count){
             state->cursor=0;
@@ -488,14 +570,30 @@ static void handle_input(UiState *state, uint32_t buttons) {
 }
 
 int main(void) {
-    struct jbc_cred cred;
-    jbc_jailbreak_cred(&cred);
     if (!ui_init()) {
-        notify_ps4("PS4 Custom Backup 01.20: VideoOut initialization failed");
+        notify_ps4("PS4 Custom Backup 01.24: VideoOut initialization failed");
         return 1;
     }
     UiState *state = ui_get_state();
-    log_msg("Интерфейс запущен");
+    log_msg("Интерфейс запущен: 01.24");
+    /* Run before UserService, Pad and source scanning. UI is ready for diagnostics. */
+    ui_render();
+    int access_result = system_access_init();
+    bool startup_log = prepare_storage();
+    if (startup_log) log_init(BACKUP_DIR);
+    log_msg("ps4-libjbc: %s (%d)", system_access_message(access_result), access_result);
+    const char *probe_paths[] = {"/user", "/user/app", "/user/home", "/system_data/priv/mms"};
+    for (unsigned i = 0; i < sizeof(probe_paths)/sizeof(probe_paths[0]); ++i) {
+        errno = 0;
+        DIR *dir = opendir(probe_paths[i]);
+        int error = dir ? 0 : errno;
+        if (dir) closedir(dir);
+        if (i == 0) state->system_readable = error == 0;
+        log_msg("Доступ %s: %s (%d)", probe_paths[i], error ? error_name(error) : "OK", error);
+    }
+    if (startup_log) log_close();
+    notify_ps4("PS4 Backup 01.24 | %s | /user: %s", system_access_message(access_result),
+               state->system_readable ? "чтение есть" : "нет доступа");
     int user_init = sceUserServiceInitialize(NULL);
     int pad_init = scePadInit();
     if (user_init < 0) log_msg("UserService: 0x%08X", (unsigned)user_init);
@@ -505,11 +603,13 @@ int main(void) {
     if (pad < 0) log_msg("PadOpen: 0x%08X", (unsigned)pad);
     state->pad_missing = pad < 0;
     refresh(state);
+    discover_imports();
     ui_render();
 
     unsigned ticks = 0;
     uint32_t previous = 0;
     for (;;) {
+        transfer_pad=pad;
         uint32_t key=keyboard_poll(ticks);
         OrbisPadData data = {0};
         if (pad >= 0 && scePadReadState(pad, &data) == 0 && data.connected) {

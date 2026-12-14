@@ -341,7 +341,7 @@ static void upload_file(void){
     if(!name_free(name)){strcpy(E.message,"Имя занято или список неполный");return;}
     int fd=open(sending,O_RDONLY|O_NOFOLLOW|O_NONBLOCK);
     struct stat st;
-    if(fd<0 || fstat(fd,&st) || !S_ISREG(st.st_mode) || st.st_size<0 || st.st_size>32*1024*1024){
+    if(fd<0 || file_info(fd,&st) || !S_ISREG(st.st_mode) || st.st_size<0 || st.st_size>32*1024*1024){
         if(fd>=0)close(fd);
         strcpy(E.message,"Нужен доступный файл до 32 МиБ");return;
     }

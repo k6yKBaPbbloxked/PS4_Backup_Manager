@@ -1,3 +1,5 @@
+#include "ftp_import.h"
+#include "fs_utils.h"
 #include "phone.h"
 #include "backup_engine.h"
 #include "explorer.h"
@@ -293,17 +295,18 @@ static void footer(void) {
     label(1710,y+9,1815,0,WHITE,"Назад");
 }
 
+static void format_bytes(char *out,size_t cap,uint64_t n);
 static void draw_explorer(void) {
     Explorer *e=&explorer;
     char info[160];
-    label(116,227,1370,2,WHITE,state.source_picker?"Источник данных":"Проводник");
+    label(116,227,1370,2,WHITE,state.source_picker?"Источник данных":phone_active()?"Телефон MTP":"Диск PS4");
     snprintf(info,sizeof info,"Выбрано: %d",e->picked);
     if(!state.source_picker) label(1450,221,1800,1,AQUA,info);
     label(119,281,1400,0,ICE,e->cwd);
     if(!phone_active() && !state.source_picker && e->count && !e->items[e->row].dir)
         label(1420,281,1800,0,AQUA,"Вправо  На телефон");
     int top=e->row/9*9;
-    if(!e->count) label(150,397,1770,1,ICE,"Нет доступных элементов");
+    if(!e->count) label(150,397,1770,1,ICE,phone_active() || e->incomplete?"Нет доступных элементов":"Папка пуста");
     for(int r=0;r<9 && top+r<e->count;r++){
         Item *it=&e->items[top+r];
         bool here=top+r==e->row, checked=!phone_active() && marked(it->path);
@@ -325,7 +328,12 @@ static void draw_explorer(void) {
             box(228,y+17,16,23,here ? WHITE : INK,256);
         }
         label(285,y+39,1510,1,color,strrchr(it->path,'/')+1);
-        label(1580,y+37,1790,0,color,here && e->mark ? (checked?"Убрать":"Добавить") : it->dir?"Папка":"Файл");
+        char detail[64];
+        if(!phone_active() && it->error)snprintf(detail,sizeof detail,"%s (%d)",error_name(it->error),it->error);
+        else if(here && e->mark)strcpy(detail,checked?"Убрать":"Добавить");
+        else if(it->dir || phone_active())strcpy(detail,it->dir?"Папка":"Файл");
+        else format_bytes(detail,sizeof detail,it->size);
+        label(1540,y+37,1790,0,color,detail);
     }
     snprintf(info,sizeof info,"%d / %d",e->count ? e->row+1 : 0,e->count);
     label(1620,913,1800,0,ICE,info);
@@ -348,11 +356,11 @@ static void draw_explorer(void) {
           e->count && !e->items[e->row].dir && !e->mark ? "Вправо  Отправить файл на телефон MTP   /   Влево + X  В копию" : state.keyboard ? "Enter  Открыть   /   Пробел  Отметить   /   Esc  Назад" :
           e->mark ? "X  Отметить   /   Вправо  Открыть папку" : "X  Открыть   /   Влево + X  Добавить или убрать");
     if(!strcmp(e->cwd,"/")){
-        label(116,997,1800,0,WHITE,state.keyboard?"F2  Телефон MTP    /    Enter  Открыть    /    Esc  Назад":"Квадрат  Телефон MTP    /    X  Открыть    /    Круг  Назад");
+        label(116,997,1800,0,WHITE,state.keyboard?"F4  Обновить   /   F2  Телефон MTP    /    Enter  Открыть    /    Esc  Назад":"R1  Обновить   /   Квадрат  Телефон MTP    /    X  Открыть    /    Круг  Назад");
         return;
     }
     box(116,936,1688,1,ICE,112);
-    label(116,997,1800,0,WHITE,state.keyboard ? "Ctrl+A  Выбрать всё    /    F5  Готово    /    F9  Просмотр выбранного    /    Esc  Назад" : "Квадрат   Выбрать всё     /     Круг   Назад     /     Треугольник   Готово     /     OPTIONS   Просмотр выбранного");
+    label(116,997,1800,0,WHITE,state.keyboard ? "F4  Обновить   /   Ctrl+A  Все    /    F5  Готово    /    F9  Просмотр выбранного    /    Esc  Назад" : "R1  Обновить   /   Квадрат  Все   /   Круг  Назад   /   Треугольник  Готово   /   OPTIONS  Просмотр");
 }
 
 static void format_bytes(char *out,size_t cap,uint64_t n){
@@ -370,7 +378,6 @@ static void format_bytes(char *out,size_t cap,uint64_t n){
 #define STBI_ASSERT(x) ((void)0)
 #define STB_IMAGE_IMPLEMENTATION
 #include <stb/stb_image.h>
-#include "fs_utils.h"
 #include <sys/stat.h>
 
 #define EDGE 52
@@ -473,6 +480,44 @@ static void draw_categories(void) {
     bool review=state.reviewing;
     unsigned count=0;
     char buf[192],size[48];
+    if(state.import_picker && state.ftp_view){
+        label(116,242,1790,2,WHITE,"FTP    /    127.0.0.1:2121");
+        label(116,302,1790,0,AQUA,ftp_listing.details?"/data/PS4IMPORT/    Подробный список LIST":"/data/PS4IMPORT/    Имена файлов и папок");
+        int start=state.ftp_row/7*7;
+        if(!ftp_listing.count)label(116,420,1780,1,WHITE,ftp_listing.partial?"Нет строк для отображения":"Сервер вернул пустой список");
+        for(int i=start;i<ftp_listing.count && i<start+7;i++){
+            int y=342+(i-start)*69;bool focus=i==state.ftp_row;
+            box(116,y,1688,63,focus?WHITE:INK,focus?255:145);
+            label(145,y+43,1780,0,focus?INK:WHITE,ftp_listing.rows[i]);
+        }
+        snprintf(buf,sizeof buf,"%d / %d%s    Копия файла в /data/PS4IMPORT/FTP_XXXX/",ftp_listing.count?state.ftp_row+1:0,ftp_listing.count,ftp_listing.partial?"   Список неполный":"");
+        label(116,891,1790,0,ICE,state.status[0]?state.status:buf);
+        label(116,997,1790,0,WHITE,state.keyboard?"Enter  Копировать   /   Вправо  Папка   /   F2  Обновить   /   Esc  Назад":"X  Копировать   /   Вправо  Папка   /   Квадрат  Обновить   /   Круг  Назад");
+        return;
+    }
+    if(state.import_picker){
+        label(116,242,1790,2,WHITE,"Импорт с диска PS4");
+        label(116,302,1790,0,AQUA,"/data/PS4IMPORT/    Выберите один источник. Смена сбросит выбор категорий");
+        if(!imports.count){
+            label(116,420,1780,1,WHITE,imports.error?"Нет доступа к папке импорта":"Данные для импорта не найдены");
+            label(116,510,1780,0,ICE,"Пример структуры папок для сохранений");
+            label(116,575,1780,1,AQUA,"/data/PS4IMPORT/user/home/<ID>/savedata/");
+            label(116,676,1780,0,ICE,"Другие папки внутри user    app   patch   appmeta   addcont   av_contents");
+            if(imports.error){
+                snprintf(buf,sizeof buf,"%s (%d)",error_name(imports.error),imports.error);
+                label(116,765,1790,0,WHITE,buf);
+            }
+        }
+        int start=state.import_row/7*7;
+        for(int i=start;i<imports.count && i<start+7;i++){
+            int y=342+(i-start)*69;bool focus=i==state.import_row;
+            box(116,y,1688,63,focus?WHITE:INK,focus?255:145);
+            label(145,y+43,1780,1,focus?INK:WHITE,imports.paths[i]);
+        }
+        label(116,891,1790,0,ICE,state.status[0]?state.status:imports.partial?"Поиск неполный. Вправо для ручного выбора":"Оригиналы останутся на месте. Копирование начнётся после предпросмотра");
+        label(116,997,1790,0,WHITE,state.keyboard?"Enter  Выбрать   /   F2  FTP   /   F4  Обновить   /   Вправо  Папка   /   Esc  Назад":"X  Выбрать   /   Квадрат  FTP   /   R1  Обновить   /   Вправо  Папка   /   Круг  Назад");
+        return;
+    }
     if(state.picking){
         int n=state.item_rows, start=(state.row/8)*8;
         label(116,242,1350,2,WHITE,names[state.category]);
@@ -571,6 +616,7 @@ static void draw_categories(void) {
     snprintf(buf,sizeof buf,"Свободно: %s",review ? (state.review_space_unknown?"нет данных":size) : (state.disk_free_bytes?size:"нет данных"));
     label(1240,726,1770,0,ICE,buf);
     label(1240,786,1780,0,ICE,review?"Размер указан без запаса 1 ГБ":user_source());
+    if(!review)label(1240,818,1780,0,AQUA,state.keyboard?"F4   Импорт":"R1   Импорт");
     bool active=state.category==CATEGORY_COUNT;
     box(116,849,1040,64,active?WHITE:INK,active?254:210);
     const char *next=!review?"Далее":state.calculating?"Проверка...":
@@ -589,12 +635,13 @@ static void compose(void) {
     memcpy(screen,backdrop,sizeof(screen));
     layers(143,102,AQUA);
     label(200,114,965,1,WHITE,"PS4 Custom Backup");
-    label(542,112,800,0,ICE,"01.19");
+    label(542,112,800,0,ICE,"01.24");
     if (state.active_user_name[0]) label(1020,112,1430,0,ICE,state.active_user_name);
     bool connected = state.usb_path[0] != 0;
     dot(1517,103,7,connected ? 0xff5dffd7 : 0xffffcd83);
     label(1540,112,1810,0,WHITE,connected ? "USB подключён" : "USB не найден");
     if (!explorer.open && !state.choosing) label(1440,235,1800,0,state.db_readable ? AQUA : ICE,state.db_readable ? "app.db: чтение есть" : "app.db: нет чтения");
+    if (!explorer.open && !state.choosing) label(1440,270,1800,0,state.system_readable ? AQUA : ICE,state.system_readable ? "/user: чтение есть" : "/user: нет доступа");
     box(116,153,1688,1,ICE,112);
     if(state.preview){ draw_preview(); return; }
     if(explorer.open){ draw_explorer(); return; }

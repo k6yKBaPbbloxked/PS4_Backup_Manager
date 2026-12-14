@@ -127,6 +127,77 @@ static bool accessible_dir(const char *path){
     closedir(d);
     return true;
 }
+ImportList imports;
+
+static const char *sections[]={"app","patch","appmeta","home","addcont","addcont_meta","av_contents"};
+static bool is_section(const char *name){
+    for(unsigned i=0;i<sizeof sections/sizeof *sections;i++)
+        if(!strcmp(sections[i],name))return true;
+    return false;
+}
+static bool import_section(const char *path){
+    char child[320];
+    for(unsigned i=0;i<sizeof sections/sizeof *sections;i++){
+        snprintf(child,sizeof child,"%s/%s",path,sections[i]);
+        if(accessible_dir(child))return true;
+    }
+    return false;
+}
+static int compare_paths(const void *a,const void *b){return strcmp(a,b);}
+
+// Stop at a category boundary. Never enumerate individual games during discovery.
+static void scan_imports(const char *root,unsigned depth,unsigned *budget){
+    DIR *d=open_folder(root);
+    if(!d){if(!depth)imports.error=errno;else imports.partial=true;return;}
+    bool found=false;
+    for(;;){
+        errno=0;
+        struct dirent *e=readdir(d);
+        if(!e){if(errno)imports.partial=true;break;}
+        if(e->d_name[0]=='.')continue;
+        if(!*budget || imports.count>=IMPORT_LIMIT){imports.partial=true;break;}
+        --*budget;
+        if(e->d_type!=DT_DIR && e->d_type!=DT_UNKNOWN)continue;
+        char path[256];
+        if(snprintf(path,sizeof path,"%s/%s",root,e->d_name)>=sizeof path-6){imports.partial=true;continue;}
+        struct stat st;
+        if(readable_info(path,&st)){imports.partial=true;continue;}
+        if(!S_ISDIR(st.st_mode))continue;
+        if(is_section(e->d_name)){
+            if(!found && accessible_dir(path)){
+                strcpy(imports.paths[imports.count++],root);
+                found=true;
+            }
+        }else if(depth<3)scan_imports(path,depth+1,budget);
+    }
+    closedir(d);
+}
+void discover_imports(void){
+    memset(&imports,0,sizeof imports);
+    if(mkdir_p(IMPORT_ROOT,0700)){imports.error=errno;return;}
+    unsigned budget=2048;
+    scan_imports(IMPORT_ROOT,0,&budget);
+    qsort(imports.paths,imports.count,sizeof imports.paths[0],compare_paths);
+    log_msg("Импорт: найдено %d, неполный поиск %d, код %d",imports.count,imports.partial,imports.error);
+}
+bool use_import(int row){
+    if(row<0 || row>=imports.count)return false;
+    const char *path=imports.paths[row];
+    char checked[256];
+    strcpy(checked,path);
+    for(char *c=checked+1;;c++){
+        if(*c && *c!='/')continue;
+        char save=*c;*c=0;
+        if(!accessible_dir(checked))return false;
+        *c=save;if(!save)break;
+    }
+    if(!import_section(path))return false;
+    strcpy(manual_user,path);
+    clear_filters();
+    log_msg("Источник импорта %s",path);
+    return true;
+}
+
 bool choose_source(const char *path){
     if(!path || path[0]!='/') return false;
     if(!strcmp(path,"/") || !strcmp(path,"/user")){
@@ -378,6 +449,9 @@ static void collect_sources(const BackupOptions *opts) {
                 struct dirent *e=readdir(home);
                 if(!e){ if(errno) { ++skipped; log_msg("Ошибка списка /user/home"); } break; }
                 if(!strcmp(e->d_name,".") || !strcmp(e->d_name,"..")) continue;
+                char profile[640];
+                snprintf(profile,sizeof profile,"%s/%s",home_path,e->d_name);
+                if(!accessible_dir(profile))continue;
                 if(!strcmp(profile_id,e->d_name)) found_profile=true;
                 profile_sources(opts,e->d_name);
             }

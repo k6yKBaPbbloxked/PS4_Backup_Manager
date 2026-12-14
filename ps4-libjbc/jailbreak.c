@@ -2,22 +2,25 @@
 #include "kernelrw.h"
 #include "jailbreak.h"
 
-asm("open:\nmov $5, %rax\nmov %rcx, %r10\nsyscall\nret");
-asm("close:\nmov $6, %rax\nmov %rcx, %r10\nsyscall\nret");
+asm("jbc_sys_open:\nmov $5, %rax\nmov %rcx, %r10\nsyscall\nret");
+asm("jbc_sys_close:\nmov $6, %rax\nmov %rcx, %r10\nsyscall\nret");
 
-int open(const char*, int);
-int close(int);
+int jbc_sys_open(const char*, int);
+int jbc_sys_close(int);
 
 static uintptr_t prison0;
 static uintptr_t rootvnode;
 
 static int resolve(void)
 {
-restart:;
+unsigned attempts = 0;
+restart:
+    if (++attempts > 4096) return -1;
     uintptr_t td = jbc_krw_get_td();
     uintptr_t proc = jbc_krw_read64(td+8, KERNEL_HEAP);
     for(;;)
     {
+        if (++attempts > 4096) return -1;
         int pid;
         if(jbc_krw_memcpy((uintptr_t)&pid, proc+0xb0, sizeof(pid), KERNEL_HEAP))
             goto restart;
@@ -126,7 +129,7 @@ static int jbc_open_this(const struct jbc_cred* cred0, uintptr_t vnode)
     jbc_jailbreak_cred(&cred);
     cred.cdir = cred.rdir = cred.jdir = vnode;
     jbc_set_cred_internal(&cred);
-    int ans = open("/", 0);
+    int ans = jbc_sys_open("/", 0);
     jbc_set_cred_internal(cred0);
     return ans;
 }
@@ -212,7 +215,7 @@ int jbc_set_cred(const struct jbc_cred* newp)
             if(ppcopyin(&p, 1+&p, file+8))
                 return -1;
         }
-        close(fds[i]);
+        jbc_sys_close(fds[i]);
     }
     return 0;
 }

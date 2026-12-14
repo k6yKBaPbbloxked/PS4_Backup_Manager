@@ -8,7 +8,7 @@ endif
 TITLE        := PS4 Custom Backup
 TITLE_ID     := CUSA99001
 CONTENT_ID   := IV0000-$(TITLE_ID)_00-CUSTOMBACKUP0000
-VERSION      := 01.20
+VERSION      := 01.24
 PKG_NAME     := PS4BACKUP.pkg
 
 CC           := clang
@@ -22,16 +22,17 @@ BUILD_DIR    := build
 ASSETS_DIR   := assets
 
 C_SRCS       := $(wildcard $(SRC_DIR)/*.c)
-JBC_DIR      := ps4-libjbc
 OBJS         := $(patsubst %.c,$(BUILD_DIR)/%.o,$(notdir $(C_SRCS)))
-OBJS         += $(patsubst $(JBC_DIR)/%.c,$(BUILD_DIR)/jbc/%.o,$(wildcard $(JBC_DIR)/*.c))
 
-INCLUDES     := -I$(OO_PS4_TOOLCHAIN)/include -I$(INC_DIR) -Ips4-libjbc
-CFLAGS       := --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables -O2 -Wall $(INCLUDES)
+JBC_DIR      := ps4-libjbc
+OBJS         += $(BUILD_DIR)/jbc/jailbreak.o $(BUILD_DIR)/jbc/kernelrw.o
+
+INCLUDES     := -I$(OO_PS4_TOOLCHAIN)/include -I$(INC_DIR) -I$(JBC_DIR)
+CFLAGS       := --target=x86_64-pc-freebsd12-elf -DPS4_NATIVE_FS -fPIC -funwind-tables -O2 -Wall $(INCLUDES)
 LDFLAGS      := -m elf_x86_64 -pie --script $(OO_PS4_TOOLCHAIN)/link.x \
                 --eh-frame-hdr -L$(OO_PS4_TOOLCHAIN)/lib \
                 $(OO_PS4_TOOLCHAIN)/lib/crt1.o
-LIBS         := -lc -lkernel -lSceSystemService -lScePad -lSceVideoOut -lSceUserService -lSceKeyboard -lSceSysmodule
+LIBS         := -lc -lkernel -lSceSystemService -lScePad -lSceVideoOut -lSceUserService -lSceKeyboard -lSceSysmodule -lSceNet
 
 all: $(PKG_NAME)
 
@@ -80,8 +81,8 @@ clean:
 
 .PHONY: all clean
 
-
-# ps4-libjbc — компилируем проектным $(CC), минуя их gcc-Makefile
-$(BUILD_DIR)/jbc/%.o: $(JBC_DIR)/%.c
+$(BUILD_DIR)/jbc/%.o: $(JBC_DIR)/%.c $(wildcard $(JBC_DIR)/*.h)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -mno-red-zone -ffreestanding -c $< -o $@
+
+$(BUILD_DIR)/system_access.o: $(wildcard $(JBC_DIR)/*.h)
