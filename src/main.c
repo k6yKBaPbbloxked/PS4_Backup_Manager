@@ -1,4 +1,5 @@
 #include "system_access.h"
+#include "update_pkg.h"
 #include "ftp_import.h"
 #include "phone.h"
 #include "explorer.h"
@@ -531,7 +532,23 @@ static void handle_input(UiState *state, uint32_t buttons) {
         }
     } else if (state->choosing) {
         choose_categories(state,buttons);
+    } else if(state->menu_index==UPDATE && (buttons & ORBIS_PAD_BUTTON_CROSS)){
+        int rc=update_pkg_download(state->update_path,sizeof state->update_path);
+        if(rc<0){
+            snprintf(state->status,sizeof state->status,"Загрузка релиза GitHub: ошибка %d",rc);
+            log_msg("Загрузка PKG с GitHub: %d",rc);
+            state->update_confirm=false;
+        }else{
+            state->update_confirm=true;
+            snprintf(state->status,sizeof state->status,"PKG проверен: %s / OPTIONS — установить",state->update_path);
+        }
+    } else if(state->menu_index==UPDATE && state->update_confirm && (buttons & ORBIS_PAD_BUTTON_OPTIONS)){
+        int rc=update_pkg_install(state->update_path);
+        state->update_confirm=false;
+        snprintf(state->status,sizeof state->status,"Установка PKG: %s (%d)",rc<0?"ошибка":"запущена",rc);
+        log_msg("Обновление %s: %d",state->update_path,rc);
     } else if (buttons & ORBIS_PAD_BUTTON_CIRCLE) {
+        state->update_confirm=false;
         state->menu_index=CREATE;
         list_slots(state);
     } else if ((state->menu_index == FILES && (buttons & ORBIS_PAD_BUTTON_CROSS)) ||
@@ -543,6 +560,7 @@ static void handle_input(UiState *state, uint32_t buttons) {
     } else if (buttons & (ORBIS_PAD_BUTTON_UP | ORBIS_PAD_BUTTON_DOWN)) {
         int step = (buttons & ORBIS_PAD_BUTTON_UP) ? -1 : 1;
         state->menu_index = (state->menu_index + MAX_MENU_ITEMS + step) % MAX_MENU_ITEMS;
+        state->update_confirm=false;
         list_slots(state);
     } else if (buttons & ORBIS_PAD_BUTTON_SQUARE) {
         state->menu_index = JOURNAL;
@@ -580,11 +598,11 @@ static void handle_input(UiState *state, uint32_t buttons) {
 
 int main(void) {
     if (!ui_init()) {
-        notify_ps4("PS4 Custom Backup 01.25: VideoOut initialization failed");
+        notify_ps4("PS4 Custom Backup 01.26: VideoOut initialization failed");
         return 1;
     }
     UiState *state = ui_get_state();
-    log_msg("Интерфейс запущен: 01.25");
+    log_msg("Интерфейс запущен: 01.26");
     /* Run before UserService, Pad and source scanning. UI is ready for diagnostics. */
     ui_render();
     int access_result = system_access_init();
@@ -601,7 +619,7 @@ int main(void) {
         log_msg("Доступ %s: %s (%d)", probe_paths[i], error ? error_name(error) : "OK", error);
     }
     if (startup_log) log_close();
-    notify_ps4("PS4 Backup 01.25 | %s | /user: %s", system_access_message(access_result),
+    notify_ps4("PS4 Backup 01.26 | %s | /user: %s", system_access_message(access_result),
                state->system_readable ? "чтение есть" : "нет доступа");
     int user_init = sceUserServiceInitialize(NULL);
     int pad_init = scePadInit();
@@ -613,6 +631,7 @@ int main(void) {
     state->pad_missing = pad < 0;
     refresh(state);
     discover_imports();
+    if(update_pkg_find(state->update_path,sizeof state->update_path)) notify_ps4("PS4 Backup: найден PKG обновления в %s",state->update_path);
     ui_render();
 
     unsigned ticks = 0;

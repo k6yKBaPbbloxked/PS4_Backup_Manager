@@ -156,6 +156,10 @@ static void icon(int index, int x, int y, uint32_t c) {
         line(x-23,y-18,x+23,y-18,2,c);
         line(x-6,y-1,x+6,y-1,2,c);
         break;
+    case UPDATE:
+        line(x-20,y,x+19,y,2,c);line(x+19,y,x+10,y-9,2,c);
+        line(x+19,y,x+10,y+9,2,c);
+        break;
     case JOURNAL:
         for (int j=-14;j<=14;j+=14) {
             dot(x-20,y+j,3,c);
@@ -178,21 +182,21 @@ static void drive_symbol(int x, int y) {
 }
 
 static void menu(void) {
-    const char *names[] = {"Создать копию", "Проводник", "С PS4 на USB", "С USB на PS4", "Журнал"};
+    const char *names[] = {"Создать копию", "Проводник", "С PS4 на USB", "С USB на PS4", "Журнал", "Обновление"};
     const char *details[] = {"Выбрать категории данных",
-                             "Добавить файлы и папки", "Скопировать архив на флешку", "Добавить в локальный архив", "Последние события и ошибки"};
+                             "Добавить файлы и папки", "Скопировать архив на флешку", "Добавить в локальный архив", "Последние события и ошибки", "Найти PKG в /data/pkg и /data/nexHEN/pkgs"};
     for (int i=0;i<MAX_MENU_ITEMS;++i){
-        int y = 292+i*117;
+        int y = 292+i*99;
         bool selected = i == state.menu_index;
-        box(116,y,752,106,selected ? WHITE : 0xff00133f,selected ? 248 : 115);
-        if (selected) box(116,y,8,106,AQUA,256);
+        box(116,y,752,90,selected ? WHITE : 0xff00133f,selected ? 248 : 115);
+        if (selected) box(116,y,8,90,AQUA,256);
         uint32_t color = selected ? INK : WHITE;
-        icon(i,183,y+53,color);
-        label(244,y+47,833,1,color,names[i]);
-        label(244,y+85,833,0,selected ? 0xff315884 : ICE,details[i]);
+        icon(i,183,y+45,color);
+        label(244,y+38,833,1,color,names[i]);
+        label(244,y+70,833,0,selected ? 0xff315884 : ICE,details[i]);
         if (selected) {
-            line(812,y+43,822,y+53,2,color);
-            line(822,y+53,812,y+63,2,color);
+            line(812,y+35,822,y+45,2,color);
+            line(822,y+45,812,y+55,2,color);
         }
     }
 }
@@ -457,6 +461,11 @@ static void draw_preview(void){
     label(1430,879,1800,0,ICE,buf);
     const char *hint=state.archived?"Перенос архива не применяет данные к системе":"Пути внутри архива. Вправо и влево меняют страницу";
     if(view.total>(unsigned)view.count) hint="Список сокращён. Итоговый размер учитывает все файлы";
+    if(state.archived && state.preview_ok && state.menu_index==IMPORT_USB){
+        snprintf(buf,sizeof buf,"Совпадает: %u   Конфликт: %u   Отсутствует: %u   Неизвестно: %u",
+                 view.duplicate,view.conflict,view.missing,view.unknown);
+        hint=buf;
+    }
     if(state.archived && view.legacy) hint="Архив V2 без исходной SHA-256. Полнота данных неизвестна";
     if(!state.preview_ok) hint="Сбой проверки архива. Перенос недоступен";
     label(116,926,1790,0,AQUA,hint);
@@ -635,7 +644,7 @@ static void compose(void) {
     memcpy(screen,backdrop,sizeof(screen));
     layers(143,102,AQUA);
     label(200,114,965,1,WHITE,"PS4 Custom Backup");
-    label(542,112,800,0,ICE,"01.25");
+    label(542,112,800,0,ICE,"01.26");
     if (state.active_user_name[0]) label(1020,112,1430,0,ICE,state.active_user_name);
     bool connected = state.usb_path[0] != 0;
     dot(1517,103,7,connected ? 0xff5dffd7 : 0xffffcd83);
@@ -684,7 +693,8 @@ static void compose(void) {
     label(114,245,1790,3,WHITE,"Резервное копирование");
     menu();
     panel();
-    if (state.pad_missing && !state.keyboard && !state.status[0]) label(116,915,1788,0,0xffffd6a0,"Используйте клавиатуру или DualShock 4");
+    if(state.menu_index==UPDATE) label(116,915,1788,0,AQUA,state.update_confirm?"PKG проверен. OPTIONS / F9 — установить; Круг — отменить":"X / Enter — загрузить релиз GitHub и проверить SHA-256");
+    else if (state.pad_missing && !state.keyboard && !state.status[0]) label(116,915,1788,0,0xffffd6a0,"Используйте клавиатуру или DualShock 4");
     else if (state.status[0]) label(116,915,1788,0,state.failed ? 0xffffd6a0 : AQUA,state.status);
     else if (!state.busy && state.menu_index == CREATE) {
         char summary[160];
