@@ -1085,6 +1085,49 @@ const char *transfer_slot(const char *usb, const char *name, bool importing) {
     return NULL;
 }
 
+// Read-only restore preflight. Compare bytes, not only names or file sizes.
+// A split archive part and a truncated preview remain unknown.
+static bool equal_files(const char *a,const char *b,uint64_t size){
+    FILE *left=fopen(a,"rb"),*right=fopen(b,"rb");
+    if(!left || !right){if(left)fclose(left);if(right)fclose(right);return false;}
+    unsigned char x[65536],y[65536]; bool same=true;
+    while(size){size_t n=size>sizeof x?sizeof x:(size_t)size;
+        if(fread(x,1,n,left)!=n || fread(y,1,n,right)!=n || memcmp(x,y,n)){same=false;break;}
+        size-=n;
+    }
+    if(ferror(left)||ferror(right))same=false;
+    fclose(left);fclose(right);return same;
+}
+static void restore_preflight(void){
+    view.duplicate=view.conflict=view.missing=view.unknown=0;
+    for(int i=0;i<view.count;i++){
+        const char *rel=view.rows[i].path,*target=NULL;
+        char dst[1024],src[1024];
+        size_t n=strlen(rel);
+        if(n>=8 && !strncmp(rel+n-8,".part",5)){view.unknown++;continue;}
+        if(!strncmp(rel,"user/",5))target=rel;
+        else if(!strncmp(rel,"system_data_ref/",16)){
+            if(!strncmp(rel,"system_data_ref/mms/",20))
+                snprintf(dst,sizeof dst,"/system_data/priv/mms/%s",rel+20);
+            else snprintf(dst,sizeof dst,"/system_data/%s",rel+16);
+            target=dst;
+        }else if(!strncmp(rel,"custom/",7))target=rel+6;
+        if(!target){view.unknown++;continue;}
+        if(target!=dst && snprintf(dst,sizeof dst,"/%s",target)>=sizeof dst){view.unknown++;continue;}
+        struct stat st;
+        if(readable_info(dst,&st)){
+            if(errno==ENOENT)view.missing++;else view.unknown++;
+            continue;
+        }
+        if(!S_ISREG(st.st_mode)){view.unknown++;continue;}
+        if(st.st_size<0 || (uint64_t)st.st_size!=view.rows[i].bytes){view.conflict++;continue;}
+        if(snprintf(src,sizeof src,"%s/%s",view.root,rel)>=sizeof src){view.unknown++;continue;}
+        if(equal_files(src,dst,view.rows[i].bytes))view.duplicate++;
+        else view.conflict++;
+    }
+    view.unknown+=view.total-view.count;
+}
+
 bool view_archive(const char *usb,const char *name,bool importing){
     view_begin();
     char base[128];
@@ -1098,5 +1141,7 @@ bool view_archive(const char *usb,const char *name,bool importing){
     char expected[65];
     int version=ok?read_digest(view.root,expected):0;
     view.legacy=version==2;
-    return ok && view.total && (version==2 || (version==3 && verify_tree(view.root,expected)));
+    bool valid=ok && view.total && (version==2 || (version==3 && verify_tree(view.root,expected)));
+    if(valid)restore_preflight();
+    return valid;
 }

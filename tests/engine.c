@@ -117,6 +117,11 @@ int main(void){
  o=backup_options(CATEGORY(EXTRA));assert(!backup_create(BACKUP_DIR,&o));
  assert(scan_backups(BACKUP_DIR,slots,8)==8);
  assert(view_archive("",slots[0],false));
+ assert(view.duplicate>=2 && view.conflict==0);
+ put("disk/tree/sub/value","changed");
+ assert(view_archive("",slots[0],false) && view.conflict>=1);
+ assert(!unlink("disk/tree/sub/value"));
+ assert(view_archive("",slots[0],false) && view.missing>=1);
  puts("PASS: theme PKG classification, DLC separation, settings and explorer folder backup");
 
 }

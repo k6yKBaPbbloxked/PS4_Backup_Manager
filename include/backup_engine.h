@@ -37,7 +37,7 @@ const char *scan_message(int i);
 bool item_info_only(int i);
 #define VIEW_LIMIT 4096
 typedef struct { char path[1024]; uint64_t bytes; } ViewFile;
-typedef struct { ViewFile rows[VIEW_LIMIT]; char root[256]; int count; unsigned total; uint64_t bytes; bool active,legacy; } Preview;
+typedef struct { ViewFile rows[VIEW_LIMIT]; char root[256]; int count; unsigned total; uint64_t bytes; bool active,legacy; unsigned duplicate,conflict,missing,unknown; } Preview;
 extern Preview view;
 void view_begin(void);
 void view_add(const char *prefix,const char *suffix,uint64_t size);

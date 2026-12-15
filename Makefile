@@ -8,7 +8,7 @@ endif
 TITLE        := PS4 Custom Backup
 TITLE_ID     := CUSA99001
 CONTENT_ID   := IV0000-$(TITLE_ID)_00-CUSTOMBACKUP0000
-VERSION      := 01.25
+VERSION      := 01.26
 PKG_NAME     := PS4BACKUP.pkg
 
 CC           := clang
@@ -32,7 +32,7 @@ CFLAGS       := --target=x86_64-pc-freebsd12-elf -DPS4_NATIVE_FS -fPIC -funwind-
 LDFLAGS      := -m elf_x86_64 -pie --script $(OO_PS4_TOOLCHAIN)/link.x \
                 --eh-frame-hdr -L$(OO_PS4_TOOLCHAIN)/lib \
                 $(OO_PS4_TOOLCHAIN)/lib/crt1.o
-LIBS         := -lc -lkernel -lSceSystemService -lScePad -lSceVideoOut -lSceUserService -lSceKeyboard -lSceSysmodule -lSceNet
+LIBS         := -lc -lkernel -lSceSystemService -lScePad -lSceVideoOut -lSceUserService -lSceKeyboard -lSceSysmodule -lSceNet -lSceSsl -lSceHttp -lSceAppInstUtil
 
 all: $(PKG_NAME)
 
