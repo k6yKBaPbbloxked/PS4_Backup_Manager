@@ -28,8 +28,8 @@ python3 - <<'PY'
 import hashlib,json,pathlib
 sha=lambda b:hashlib.sha256(b).digest()
 slots=[p for p in pathlib.Path('out').glob('*/manifest.json') if p.parent.name!='20000101_0101_00']
-assert len(slots)==5
-found=[m.parent for m in slots if 'DCIM/phone/user' in json.loads(m.read_text()).get('user_source','')]
+assert len(slots)==8
+found=[m.parent for m in slots if 'DCIM/phone/user' in json.loads(m.read_text()).get('user_source','') and json.loads(m.read_text())['options']['apps']]
 assert len(found)==1
 assert (found[0]/'user/app/CUSA00222/app.pkg').read_bytes()==b'game'
 assert (found[0]/'user/home/02/savedata/CUSA00222/data').read_bytes()==b'save'
