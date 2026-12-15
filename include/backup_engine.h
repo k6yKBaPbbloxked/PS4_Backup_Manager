@@ -14,13 +14,14 @@ typedef struct {
     bool include_media;     // /user/av_contents (screenshots & video clips)
     bool include_sys_dbs;   // Reference copy of /system_data/priv/mms
     bool confirm_small;  // Explicit confirmation for a small export.
-    bool trophies, preferences, omit_custom;
+    bool trophies, preferences, themes, omit_custom;
 } BackupOptions;
-enum Category { GAMES, SAVES, CAPTURES, PREFERENCES, DLC, TROPHIES, DATABASES, EXTRA, CATEGORY_COUNT };
+enum Category { GAMES, SAVES, CAPTURES, PREFERENCES, DLC, TROPHIES, DATABASES, THEMES, EXTRA, CATEGORY_COUNT };
 #define CATEGORY(n) (1u << (n))
 #define ALL_CATEGORIES ((1u << CATEGORY_COUNT)-1)
 #define QUICK_SET (CATEGORY(SAVES)|CATEGORY(TROPHIES)|CATEGORY(DATABASES))
 BackupOptions backup_options(unsigned mask);
+#define THEME_MOUNT_ROOT "/mnt/sandbox/pfsmnt"
 #define IMPORT_ROOT "/data/PS4IMPORT"
 #define IMPORT_LIMIT 32
 typedef struct { char paths[IMPORT_LIMIT][256]; int count,error; bool partial; } ImportList;
