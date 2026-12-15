@@ -94,4 +94,29 @@ int main(void){
  assert(get_file_size(IMPORT_ROOT "/DCIM/phone/user/app/CUSA00222/app.pkg")==4);
  puts("PASS: discover imports, choose one of two, recheck vanished source, export games/saves/DLC");
  puts("PASS: missing payload, changed bytes, deleted file, USB, duplicate slot, unknown space, saves, DLC, split");
+ // Installed system themes are selected by PKG header, not title text.
+ char theme_dir[512];snprintf(theme_dir,sizeof theme_dir,"%s/addcont/CUSA00222/THEME",user_source());
+ assert(!mkdir_p(theme_dir,0700));
+ char theme_pkg[640];snprintf(theme_pkg,sizeof theme_pkg,"%s/ac.pkg",theme_dir);
+ unsigned char header[0x9c]={0};memcpy(header,"\177CNT",4);header[0x77]=0x1b;header[0x9b]=2;
+ FILE *theme=fopen(theme_pkg,"wb");assert(theme);assert(fwrite(header,1,sizeof header,theme)==sizeof header);assert(!fclose(theme));
+ assert(list_items(THEMES)==1 && apply_items()==1);
+ assert(!category_size(THEMES,&bytes,&files) && bytes==sizeof header && files==1);
+ assert(list_items(DLC)==1); // The theme must not appear as ordinary DLC.
+ o=backup_options(CATEGORY(THEMES)|CATEGORY(DLC));assert(!backup_create(BACKUP_DIR,&o));
+ assert(scan_backups(BACKUP_DIR,slots,8)==7);
+ assert(view_archive("",slots[0],false));
+ char settings[512];snprintf(settings,sizeof settings,"%s/settings",user_source());
+ assert(!mkdir_p(settings,0700));strcat(settings,"/system.eap");put(settings,"settings");
+ assert(list_items(PREFERENCES)==1 && apply_items()==1);
+ o=backup_options(CATEGORY(PREFERENCES));assert(!backup_create(BACKUP_DIR,&o));
+ // A marked folder must yield a complete archive, including an empty file.
+ assert(!mkdir_p("disk/tree/sub",0700));put("disk/tree/sub/value","backup");put("disk/tree/empty","");
+ browse(base);browse_key(ORBIS_PAD_BUTTON_SQUARE);
+ assert(explorer.picked>0);
+ o=backup_options(CATEGORY(EXTRA));assert(!backup_create(BACKUP_DIR,&o));
+ assert(scan_backups(BACKUP_DIR,slots,8)==8);
+ assert(view_archive("",slots[0],false));
+ puts("PASS: theme PKG classification, DLC separation, settings and explorer folder backup");
+
 }

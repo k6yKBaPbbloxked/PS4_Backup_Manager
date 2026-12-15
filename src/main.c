@@ -156,8 +156,9 @@ static void run_backup(UiState *state, bool only, bool confirmed) {
     log_close();
     state->busy = false;
     state->failed = result < 0;
-    state->partial = result > 0;
+    state->partial = result == 1;
     state->result_open=true;
+    if(result<0 && result!=BACKUP_CONFIRM_SPACE) notify_ps4("Backup: %s",state->status);
     list_slots(state);
     state->disk_free_bytes=get_free_space(BACKUP_DIR);
     state->review_space_unknown=errno!=0;
@@ -195,6 +196,8 @@ static void review_categories(UiState *state){
         snprintf(state->status,sizeof state->status,"Выберите хотя бы одну категорию");
         return;
     }
+    log_init(BACKUP_DIR);
+    log_msg("Предпросмотр: маска %u, отмечено путей %d",state->mask,explorer.picked);
     view_begin();
     state->reviewing=true;
     state->calculating=true;
@@ -211,6 +214,7 @@ static void review_categories(UiState *state){
         unsigned saved_total=view.total;
         uint64_t saved_bytes=view.bytes;
         int rc=category_size(i,&state->sizes[i],&state->files[i]);
+        log_msg("Категория %d: результат %d, файлов %u, байт %llu",i,rc,state->files[i],(unsigned long long)state->sizes[i]);
         if(rc>0) state->partial_mask|=CATEGORY(i);
         if(rc<0 || !state->files[i] || UINT64_MAX-state->sum<state->sizes[i]){
             view.count=saved_count;view.total=saved_total;view.bytes=saved_bytes;
@@ -224,6 +228,7 @@ static void review_categories(UiState *state){
     view.active=false;
     state->calculating=false;
     state->category=CATEGORY_COUNT;
+    log_close();
 }
 
 static void open_list(UiState *s){
@@ -509,6 +514,10 @@ static void handle_input(UiState *state, uint32_t buttons) {
             state->menu_index=CREATE;
             review_categories(state);
         } else {
+            if((buttons & ORBIS_PAD_BUTTON_OPTIONS) && !explorer.picked){
+                snprintf(explorer.message,sizeof explorer.message,"Сначала отметьте файл или папку: Влево + X / Пробел");
+                return;
+            }
             browse_key(buttons);
             if (!explorer.open && (explorer.picked || state->choosing)) {
                 if(!state->choosing) state->mask=0;
@@ -571,11 +580,11 @@ static void handle_input(UiState *state, uint32_t buttons) {
 
 int main(void) {
     if (!ui_init()) {
-        notify_ps4("PS4 Custom Backup 01.24: VideoOut initialization failed");
+        notify_ps4("PS4 Custom Backup 01.25: VideoOut initialization failed");
         return 1;
     }
     UiState *state = ui_get_state();
-    log_msg("Интерфейс запущен: 01.24");
+    log_msg("Интерфейс запущен: 01.25");
     /* Run before UserService, Pad and source scanning. UI is ready for diagnostics. */
     ui_render();
     int access_result = system_access_init();
@@ -592,7 +601,7 @@ int main(void) {
         log_msg("Доступ %s: %s (%d)", probe_paths[i], error ? error_name(error) : "OK", error);
     }
     if (startup_log) log_close();
-    notify_ps4("PS4 Backup 01.24 | %s | /user: %s", system_access_message(access_result),
+    notify_ps4("PS4 Backup 01.25 | %s | /user: %s", system_access_message(access_result),
                state->system_readable ? "чтение есть" : "нет доступа");
     int user_init = sceUserServiceInitialize(NULL);
     int pad_init = scePadInit();
