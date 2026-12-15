@@ -469,13 +469,13 @@ static void draw_preview(void){
 
 static void draw_categories(void) {
     static const char *names[CATEGORY_COUNT]={
-        "Игры и приложения","Сохранённые данные","Снимки и видеоклипы","Настройки профиля",
-        "Дополнения (DLC)","Трофеи","Базы приложений","Свои файлы и папки"
+        "Игры и приложения","Сохранённые данные","Снимки и видеоклипы","Настройки",
+        "Дополнения (DLC)","Трофеи","Базы приложений","Темы","Свои файлы и папки"
     };
     static const char *details[CATEGORY_COUNT]={
         "Игры, обновления и описания","Сохранения и их метаданные","Материалы галереи PS4",
-        "Папки settings и theme, если доступны","Дополнения и их метаданные",
-        "Доступные папки trophy","Справочные копии баз данных","Выбор через проводник"
+        "Системные настройки и настройки профилей","Дополнения и их метаданные",
+        "Доступные папки trophy","Справочные копии баз данных","Пакеты тем и файлы активной темы","Выбор через проводник"
     };
     bool review=state.reviewing;
     unsigned count=0;
@@ -568,13 +568,13 @@ static void draw_categories(void) {
     }
     label(116,242,1790,2,WHITE,review ? "Предпросмотр копии" : "Создать резервную копию");
     for(int i=0;i<CATEGORY_COUNT;i++){
-        int y=285+i*69;
+        int y=285+i*61;
         bool on=(state.mask&CATEGORY(i))!=0;
         bool missing=state.unavailable&CATEGORY(i);
         bool focus=state.category==i;
         if(on) count++;
         uint32_t ink=focus?INK:WHITE;
-        box(116,y,1040,64,focus?WHITE:0xff00133f,focus?252:125);
+        box(116,y,1040,57,focus?WHITE:0xff00133f,focus?252:125);
         box(146,y+17,30,30,ink,256);
         box(149,y+20,24,24,focus?WHITE:INK,256);
         if(on){
@@ -635,7 +635,7 @@ static void compose(void) {
     memcpy(screen,backdrop,sizeof(screen));
     layers(143,102,AQUA);
     label(200,114,965,1,WHITE,"PS4 Custom Backup");
-    label(542,112,800,0,ICE,"01.24");
+    label(542,112,800,0,ICE,"01.25");
     if (state.active_user_name[0]) label(1020,112,1430,0,ICE,state.active_user_name);
     bool connected = state.usb_path[0] != 0;
     dot(1517,103,7,connected ? 0xff5dffd7 : 0xffffcd83);
@@ -655,10 +655,10 @@ static void compose(void) {
             "Выберите данные для копии":"Свободное место неизвестно");
         label(176,510,1740,1,WHITE,state.status);
         label(176,604,1740,0,ICE,confirm ?
-            "Убедитесь, что на диске есть место. Резерв 1 ГБ проверить не удалось." :
+            "Свободное место неизвестно. Большой архив может заполнить диск." :
             "Откройте /data и отметьте файлы. Содержимое папки бэкапов исключено.");
         label(176,686,1740,0,ICE,confirm ?
-            "Создать небольшую копию в /data/PS4BACKUP/?" :
+            "Создать копию в /data/PS4BACKUP/? Проверьте свободное место сами." :
             state.keyboard ? "Пробел  Отметить     /     F9  Копировать" : "Влево + X  Отметить     /     OPTIONS  Копировать");
         box(116,936,1688,1,ICE,112);
         label(116,997,1800,0,WHITE,confirm ?

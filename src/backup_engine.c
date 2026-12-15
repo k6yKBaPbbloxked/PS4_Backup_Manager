@@ -239,10 +239,10 @@ static bool missing;
 bool source_missing(void){return missing;}
 static void check_parent(int category){
     missing=false;
-    const char *path=category==DATABASES?"/system_data":user_source();
+    const char *path=category==THEMES?THEME_MOUNT_ROOT:category==DATABASES?"/system_data":user_source();
     parent_report[0]=0;
     if(category==DATABASES && *manual_user){
-        snprintf(parent_report,sizeof parent_report,"Для внешнего источника базы консоли отключены");
+        snprintf(parent_report,sizeof parent_report,"Для внешнего источника данные живой консоли отключены");
         return;
     }
     DIR *d=open_folder(path);
@@ -295,10 +295,10 @@ static unsigned option_mask(const BackupOptions *o){
     return (o->include_apps?CATEGORY(GAMES):0) | (o->include_savedata?CATEGORY(SAVES):0) |
         (o->include_media?CATEGORY(CAPTURES):0) | (o->preferences?CATEGORY(PREFERENCES):0) |
         (o->include_dlc?CATEGORY(DLC):0) | (o->trophies?CATEGORY(TROPHIES):0) |
-        (o->include_sys_dbs?CATEGORY(DATABASES):0);
+        (o->include_sys_dbs?CATEGORY(DATABASES):0) | (o->themes?CATEGORY(THEMES):0);
 }
 static void filter_json(FILE *f,const BackupOptions *opts){
-    const char *names[]={"apps","savedata","media","profile_settings","dlc","trophies","databases"};
+    const char *names[]={"apps","savedata","media","profile_settings","dlc","trophies","databases","themes"};
     fputs("  \"selection\": {",f);
     bool comma=false;
     for(int i=0;i<EXTRA;i++) if(counts[i] && (option_mask(opts)&CATEGORY(i))){
@@ -330,7 +330,8 @@ static int write_detailed_manifest(const char *backup_root, const char *slot_nam
     fprintf(f, "    \"trophies\": %s,\n",opts->trophies?"true":"false");
     fprintf(f, "    \"profile_settings\": %s,\n",opts->preferences?"true":"false");
     fprintf(f, "    \"databases\": %s,\n",opts->include_sys_dbs?"true":"false");
-    fprintf(f, "    \"media\": %s\n", opts->include_media ? "true" : "false");
+    fprintf(f, "    \"media\": %s,\n", opts->include_media ? "true" : "false");
+    fprintf(f, "    \"themes\": %s\n",opts->themes?"true":"false");
     fprintf(f, "  },\n");
     fprintf(f, "  \"skipped_sources\": %u,\n",skipped);
     fputs("  \"user_source\": ",f); json_text(f,user_source()); fputs(",\n",f);
@@ -409,10 +410,10 @@ static void add_user_source(const char *suffix){
     add_source(path,relative);
 }
 static void profile_sources(const BackupOptions *opts,const char *uid){
-    const char *groups[]={"savedata","savedata_meta","trophy","settings","theme"};
-    bool enabled[]={opts->include_savedata,opts->include_savedata,opts->trophies,opts->preferences,opts->preferences};
+    const char *groups[]={"savedata","savedata_meta","trophy","settings"};
+    bool enabled[]={opts->include_savedata,opts->include_savedata,opts->trophies,opts->preferences};
     char path[400],rel[400];
-    for(int i=0;i<5;i++){
+    for(int i=0;i<4;i++){
         if(!enabled[i]) continue;
         snprintf(path,sizeof path,"home/%s/%s",uid,groups[i]);
         add_user_source(path);
@@ -421,6 +422,63 @@ static void profile_sources(const BackupOptions *opts,const char *uid){
     snprintf(path,sizeof path,"/system_data/savedata/%s/db/user",uid);
     snprintf(rel,sizeof rel,"system_data_ref/savedata/%s/db/user",uid);
     add_source(path,rel);
+}
+
+// LibOrbisPkg PKG/PkgReader.cs: big-endian content_type at 0x74,
+// iro_tag at 0x98. IROTag.SS_THEME is 2; SHAREfactory themes are distinct.
+static bool theme_package(const char *dir){
+    char path[1024]; unsigned char h[0x9c];
+    if(snprintf(path,sizeof path,"%s/ac.pkg",dir)>=sizeof path)return false;
+    struct stat st;
+    if(readable_info(path,&st) || !S_ISREG(st.st_mode) || st.st_size<sizeof h)return false;
+    FILE *f=fopen(path,"rb"); if(!f)return false;
+    bool ok=fread(h,1,sizeof h,f)==sizeof h; fclose(f);
+    return ok && !memcmp(h,"\177CNT",4) &&
+        !memcmp(h+0x74,"\0\0\0\33",4) && !memcmp(h+0x98,"\0\0\0\2",4);
+}
+static void installed_themes(void){
+    char root[896]; snprintf(root,sizeof root,"%s/addcont",user_source());
+    DIR *d=open_folder(root);
+    if(!d){scan_problem(root,errno);return;}
+    for(;;){
+        errno=0; struct dirent *e=readdir(d);
+        if(!e){if(errno)++skipped;break;}
+        if(e->d_name[0]=='.')continue;
+        char title[896];
+        if(snprintf(title,sizeof title,"%s/%s",root,e->d_name)>=sizeof title)continue;
+        DIR *sub=open_folder(title); if(!sub)continue;
+        for(;;){
+            errno=0; struct dirent *c=readdir(sub);
+            if(!c){if(errno)++skipped;break;}
+            if(c->d_name[0]=='.')continue;
+            char path[896],rel[400];
+            if(snprintf(path,sizeof path,"%s/%s",title,c->d_name)>=sizeof path ||
+               snprintf(rel,sizeof rel,"user/addcont/%s/%s",e->d_name,c->d_name)>=sizeof rel)continue;
+            if(theme_package(path))add_source(path,rel);
+        }
+        closedir(sub);
+    }
+    closedir(d);
+}
+
+// Only mounted content with a real theme.xml is a theme; ordinary DLC mounts
+// must never enter this category. This is a file snapshot, not an installable PKG.
+static void theme_sources(void){
+    if(*manual_user) return;
+    DIR *d=open_folder(THEME_MOUNT_ROOT);
+    if(!d){scan_problem(THEME_MOUNT_ROOT,errno);return;}
+    for(;;){
+        errno=0; struct dirent *e=readdir(d);
+        if(!e){if(errno)++skipped;break;}
+        size_t n=strlen(e->d_name);
+        if(n<4 || strcmp(e->d_name+n-3,"-ac"))continue;
+        char path[896],xml[1024],rel[400]; struct stat st;
+        if(snprintf(path,sizeof path,"%s/%s",THEME_MOUNT_ROOT,e->d_name)>=sizeof path ||
+           snprintf(xml,sizeof xml,"%s/theme.xml",path)>=sizeof xml ||
+           snprintf(rel,sizeof rel,"themes/%s",e->d_name)>=sizeof rel)continue;
+        if(!readable_info(xml,&st) && S_ISREG(st.st_mode) && st.st_size>0)add_source(path,rel);
+    }
+    closedir(d);
 }
 
 static void collect_sources(const BackupOptions *opts) {
@@ -459,6 +517,11 @@ static void collect_sources(const BackupOptions *opts) {
         }
         if(!*manual_user && !found_profile && profile_id[0]) profile_sources(opts,profile_id);
     }
+    if(opts->themes){installed_themes();theme_sources();}
+    if(opts->preferences){
+        add_user_source("settings");
+        if(!*manual_user) add_source("/system_data/settings","system_data_ref/settings");
+    }
     if(opts->include_media) add_user_source("av_contents");
     if(!*manual_user && opts->include_sys_dbs) add_source("/system_data/priv/mms","system_data_ref/mms");
 }
@@ -466,6 +529,8 @@ static void collect_sources(const BackupOptions *opts) {
 // A game and its appmeta share a key. Patches are independently selectable.
 // Profile data always includes the user ID, even for equal title IDs.
 static int group_of(const char *rel){
+    if(!strncmp(rel,"themes/",7) || !strncmp(rel,"user/addcont/",13)) return THEMES;
+    if(!strcmp(rel,"user/settings") || !strcmp(rel,"system_data_ref/settings"))return PREFERENCES;
     if(!strncmp(rel,"user/home/",10)){
         const char *part=strchr(rel+10,'/');
         if(!part) return -1;
@@ -480,7 +545,9 @@ static int group_of(const char *rel){
 }
 static bool make_key(char out[520],int cat,const char *rel,const char *name){
     int n;
-    if(cat==SAVES || cat==PREFERENCES || cat==TROPHIES){
+    if(cat==THEMES) n=snprintf(out,520,"%s",rel);
+    else if(cat==PREFERENCES && strncmp(rel,"user/home/",10)) n=snprintf(out,520,"%s",rel);
+    else if(cat==SAVES || cat==PREFERENCES || cat==TROPHIES){
         const char *part=strchr(rel+10,'/');
         n=snprintf(out,520,"%.*s/%s",(int)(part-rel-10),rel+10,cat==PREFERENCES?part+1:name);
     } else if(cat==GAMES && !strcmp(rel,"user/patch")) n=snprintf(out,520,"patch/%s",name);
@@ -489,6 +556,10 @@ static bool make_key(char out[520],int cat,const char *rel,const char *name){
 }
 static bool accept_path(const char *root,const char *name,unsigned depth){
     int cat=group_of(root);
+    if(cat==DLC && depth==1 && !strcmp(root,"user/addcont")){
+        char path[1024];
+        if(snprintf(path,sizeof path,"%s/addcont/%s",user_source(),name)<sizeof path && theme_package(path))return false;
+    }
     if(cat<0 || !counts[cat]) return true;
     char key[520];
     if(!depth) return make_key(key,cat,root,name) && accepts(cat,key,cat==DLC);
@@ -549,6 +620,10 @@ static void list_children(const BackupSource *r,const char *prefix){
             continue;
         }
         if(snprintf(name,sizeof name,"%s%s%s",prefix?prefix:"",prefix?"/":"",e->d_name)>=(int)sizeof name){ incomplete=true;continue; }
+        if(current==DLC && prefix && !strcmp(r->relative,"user/addcont")){
+            char candidate[1024];
+            if(snprintf(candidate,sizeof candidate,"%s/%s",r->src,name)<sizeof candidate && theme_package(candidate))continue;
+        }
         add_item(r->relative,name);
     }
     closedir(d);
@@ -566,7 +641,7 @@ int list_items(int cat){
         BackupSource *r=&sources[i];
         if(group_of(r->relative)!=cat) continue;
 
-        if(cat==PREFERENCES) add_item(r->relative,"");
+        if(cat==PREFERENCES || cat==THEMES) add_item(r->relative,"");
         else list_children(r,NULL);
     }
     scanning=false;
@@ -680,7 +755,7 @@ static int preset_walk(const BackupSource *root,const char *src, const char *dst
         if(depth<=1){
             const char *key=name;
             char child[520];
-            if(depth==1 && counts[DLC] && group_of(root->relative)==DLC){
+            if(depth==1 && group_of(root->relative)==DLC){
                 if(snprintf(child,sizeof child,"%s/%s",strrchr(src,'/')+1,name)>=(int)sizeof child){rc=-1;break;}
                 key=child;
             }
@@ -709,7 +784,10 @@ static int preset_walk(const BackupSource *root,const char *src, const char *dst
                 *bytes+=(uint64_t)st.st_size; ++preset_files;
             }
             else if(!depth && mkdir_p(dst,0700)){ log_msg("Создание папки (%d): %s",errno,dst);rc=-1; }
-            else rc=copy_file_split_aware(from,to,false,bytes,limit);
+            else {
+                rc=copy_file_split_aware(from,to,false,bytes,limit);
+                if(rc) log_msg("Копирование %s (%d): %s",error_name(errno),errno,from);
+            }
         }
         if(rc) break;
     }
@@ -728,6 +806,7 @@ BackupOptions backup_options(unsigned mask) {
         .include_media=(mask & CATEGORY(CAPTURES))!=0,
         .preferences=(mask & CATEGORY(PREFERENCES))!=0,
         .include_dlc=(mask & CATEGORY(DLC))!=0,
+        .themes=(mask & CATEGORY(THEMES))!=0,
         .trophies=(mask & CATEGORY(TROPHIES))!=0,
         .include_sys_dbs=(mask & CATEGORY(DATABASES))!=0,
         .omit_custom=!(mask & CATEGORY(EXTRA))
@@ -770,7 +849,7 @@ static int create_checked(const char *store, const BackupOptions *opts) {
     collect_sources(opts);
     for(unsigned i=0;i<source_count;++i) {
         ui_set_progress(NULL,sources[i].src,0,0);
-        if(preset_walk(&sources[i],sources[i].src,NULL,0,&estimate,UINT64_MAX)) return -1;
+        if(preset_walk(&sources[i],sources[i].src,NULL,0,&estimate,UINT64_MAX)){log_msg("Не удалось оценить %s",sources[i].src);return -1;}
     }
     if(!complete_selection(opts))return BACKUP_NO_INPUT;
     uint64_t total_bytes=estimate;
@@ -792,16 +871,13 @@ static int create_checked(const char *store, const BackupOptions *opts) {
     }
     const uint64_t reserve=1024ULL*1024*1024;
     if(space_error) {
-        if(total_bytes>SMALL_BACKUP_LIMIT || objects>1024 ||
-           (!opts->omit_custom && custom_entry_count()>1024-objects)){
-            log_msg("Место неизвестно. Выберите до 32 МБ и 1024 объектов");
-            return BACKUP_SELECT_SMALL;
-        }
         if(!opts->confirm_small){
-            log_msg("Файлов: %u, размер: %llu байт",custom_files+preset_files,(unsigned long long)total_bytes);
+            log_msg("Объём %llu байт; свободное место неизвестно. OPTIONS для явного подтверждения",
+                    (unsigned long long)total_bytes);
             return BACKUP_CONFIRM_SPACE;
         }
-        log_msg("Подтверждена небольшая выборочная копия");
+        log_msg("Подтверждена копия при неизвестном свободном месте: %llu байт",
+                (unsigned long long)total_bytes);
     } else if (disk_free <= reserve || total_bytes > disk_free - reserve) {
         log_msg("Нужно %.2f ГБ с резервом, доступно %.2f ГБ",1.0+total_bytes/1073741824.0,disk_free/1073741824.0);
         notify_ps4("PKG_BACKUP: Check source files and local free space");
