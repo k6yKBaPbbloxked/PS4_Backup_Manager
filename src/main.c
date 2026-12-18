@@ -100,19 +100,35 @@ static void list_slots(UiState *state) {
     state->selected_slot = 0;
     state->backup_slot_count = state->menu_index == IMPORT_USB
         ? usb_slots(state->usb_path, state->backup_slots, MAX_BACKUP_SLOTS)
-        : scan_backups(BACKUP_DIR, state->backup_slots, MAX_BACKUP_SLOTS);
+        : state->usb_backup ? 0 : scan_backups(BACKUP_DIR, state->backup_slots, MAX_BACKUP_SLOTS);
 }
 
 static void scan_drive(UiState *state) {
     state->writable = prepare_storage();
+    state->usb_backup=false;
+    snprintf(state->backup_store,sizeof state->backup_store,"%s",BACKUP_DIR);
     if (!state->writable) {
         int error=errno;
-        state->failed=true;
-        snprintf(state->status,sizeof state->status,BACKUP_DIR " / %s: %s (%d)",storage_step(),error_name(error),error);
-        log_msg("%s", state->status);
+        char reason[96];
+        snprintf(reason,sizeof reason,BACKUP_DIR " / %s: %s (%d)",storage_step(),error_name(error),error);
+        log_msg("%s",reason);
+        char usb_store[128];
+        if(state->usb_path[0] && usb_backup_base(state->usb_path,usb_store,sizeof usb_store) &&
+           prepare_storage_at(usb_store)){
+            state->writable=true;
+            state->usb_backup=true;
+            snprintf(state->backup_store,sizeof state->backup_store,"%s",usb_store);
+            snprintf(state->status,sizeof state->status,"Локальная папка недоступна; копия на USB: %s",usb_store);
+            state->failed=false;
+            log_msg("%s",state->status);
+        }else{
+            state->failed=true;
+            snprintf(state->status,sizeof state->status,"%s; USB: %s (%d)",reason,storage_step(),errno);
+            log_msg("%s", state->status);
+        }
     }
     list_slots(state);
-    state->disk_free_bytes = get_free_space(BACKUP_DIR);
+    state->disk_free_bytes = get_free_space(state->backup_store);
 }
 
 static void refresh(UiState *state) {
@@ -121,7 +137,7 @@ static void refresh(UiState *state) {
     find_usb_mount(state->usb_path, sizeof(state->usb_path));
     scan_drive(state);
     if (state->usb_path[0]) log_msg("USB: %s", state->usb_path);
-    if (state->writable) log_msg(BACKUP_DIR ": запись и размер 1 Б проверены");
+    if (state->writable) log_msg("%s: запись и размер 1 Б проверены",state->backup_store);
     if (state->writable && !state->disk_free_bytes) log_msg("statfs: свободное место не подтверждено");
     state->db_readable = can_read_db();
     const char *msg = state->db_readable ? "app.db: чтение доступно" : "app.db: чтение не подтверждено";
@@ -150,8 +166,8 @@ static void run_backup(UiState *state, bool only, bool confirmed) {
     state->failed = false;
     state->status[0] = 0;
     ui_set_progress(NULL, "Поиск доступных файлов", 0, 0);
-    log_init(BACKUP_DIR);
-    int result = backup_create(BACKUP_DIR, &options);
+    log_init(state->backup_store);
+    int result = backup_create(state->backup_store, &options);
     state->backup_result=result;
     snprintf(state->status,sizeof state->status,"%s",last_log());
     log_close();
@@ -161,7 +177,7 @@ static void run_backup(UiState *state, bool only, bool confirmed) {
     state->result_open=true;
     if(result<0 && result!=BACKUP_CONFIRM_SPACE) notify_ps4("Backup: %s",state->status);
     list_slots(state);
-    state->disk_free_bytes=get_free_space(BACKUP_DIR);
+    state->disk_free_bytes=get_free_space(state->backup_store);
     state->review_space_unknown=errno!=0;
 }
 
@@ -197,7 +213,9 @@ static void review_categories(UiState *state){
         snprintf(state->status,sizeof state->status,"Выберите хотя бы одну категорию");
         return;
     }
-    log_init(BACKUP_DIR);
+    scan_drive(state);
+    if(!state->writable)return;
+    log_init(state->backup_store);
     log_msg("Предпросмотр: маска %u, отмечено путей %d",state->mask,explorer.picked);
     view_begin();
     state->reviewing=true;
@@ -224,7 +242,7 @@ static void review_categories(UiState *state){
         }
         state->sum+=state->sizes[i];
     }
-    state->disk_free_bytes=get_free_space(BACKUP_DIR);
+    state->disk_free_bytes=get_free_space(state->backup_store);
     state->review_space_unknown=errno!=0;
     view.active=false;
     state->calculating=false;
@@ -598,11 +616,11 @@ static void handle_input(UiState *state, uint32_t buttons) {
 
 int main(void) {
     if (!ui_init()) {
-        notify_ps4("PS4 Custom Backup 01.26: VideoOut initialization failed");
+        notify_ps4("PS4 Custom Backup 01.27: VideoOut initialization failed");
         return 1;
     }
     UiState *state = ui_get_state();
-    log_msg("Интерфейс запущен: 01.26");
+    log_msg("Интерфейс запущен: 01.27");
     /* Run before UserService, Pad and source scanning. UI is ready for diagnostics. */
     ui_render();
     int access_result = system_access_init();
@@ -619,7 +637,7 @@ int main(void) {
         log_msg("Доступ %s: %s (%d)", probe_paths[i], error ? error_name(error) : "OK", error);
     }
     if (startup_log) log_close();
-    notify_ps4("PS4 Backup 01.26 | %s | /user: %s", system_access_message(access_result),
+    notify_ps4("PS4 Backup 01.27 | %s | /user: %s", system_access_message(access_result),
                state->system_readable ? "чтение есть" : "нет доступа");
     int user_init = sceUserServiceInitialize(NULL);
     int pad_init = scePadInit();

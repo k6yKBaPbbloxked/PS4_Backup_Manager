@@ -20,7 +20,7 @@ static int http_get(int ctx,const char *url,FILE *dst,char *json,size_t limit,
                     Sha256 *sha,uint64_t *total){
     int tpl=-1,conn=-1,req=-1,rc=-1,status=0,kind=0;
     size_t length=0;
-    tpl=sceHttpCreateTemplate(ctx,"PS4Backup/01.26",ORBIS_HTTP_VERSION_1_1,1);
+    tpl=sceHttpCreateTemplate(ctx,"PS4Backup/01.27",ORBIS_HTTP_VERSION_1_1,1);
     if(tpl<0)goto done;
     conn=sceHttpCreateConnectionWithURL(tpl,url,0);
     if(conn<0)goto done;
