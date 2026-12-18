@@ -122,6 +122,13 @@ int main(void){
  assert(view_archive("",slots[0],false) && view.conflict>=1);
  assert(!unlink("disk/tree/sub/value"));
  assert(view_archive("",slots[0],false) && view.missing>=1);
+ put("disk/tree/sub/value","backup");
+ assert(prepare_storage_at("direct/PS4/EXPORT/BACKUP"));
+ o=backup_options(CATEGORY(EXTRA));
+ assert(!backup_create("direct/PS4/EXPORT/BACKUP",&o));
+ assert(scan_backups("direct/PS4/EXPORT/BACKUP",slots,8)==1);
+ char exported[512];snprintf(exported,sizeof exported,"direct/PS4/EXPORT/BACKUP/%s/manifest.json",slots[0]);
+ assert(path_exists(exported));
  puts("PASS: theme PKG classification, DLC separation, settings and explorer folder backup");
 
 }

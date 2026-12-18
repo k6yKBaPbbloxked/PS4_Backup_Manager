@@ -967,6 +967,11 @@ int usb_slots(const char *usb, char slots[][64], int limit) {
     char base[128];
     return usb_base(usb, base, false) ? scan_backups(base, slots, limit) : 0;
 }
+bool usb_backup_base(const char *usb,char *out,size_t cap){
+    char base[128];
+    if(!usb_base(usb,base,true) || strlen(base)+1>cap)return false;
+    strcpy(out,base);return true;
+}
 
 static bool join_path(char out[1024], const char *parent, const char *name) {
     int len = snprintf(out, 1024, "%s/%s", parent, name);

@@ -619,8 +619,8 @@ static void draw_categories(void) {
         if(state.category<CATEGORY_COUNT) label(1240,520,1780,0,ICE,state.keyboard?"Enter  /  Открыть список":"X  /  Открыть список");
     }
     box(1240,561,520,1,ICE,85);
-    label(1240,616,1770,0,ICE,"Локальный диск");
-    label(1240,669,1770,1,WHITE,"/data/PS4BACKUP/");
+    label(1240,616,1770,0,ICE,state.usb_backup?"USB — прямой экспорт":"Локальный диск");
+    label(1240,669,1770,1,WHITE,state.backup_store[0]?state.backup_store:BACKUP_DIR);
     format_bytes(size,sizeof size,state.disk_free_bytes);
     snprintf(buf,sizeof buf,"Свободно: %s",review ? (state.review_space_unknown?"нет данных":size) : (state.disk_free_bytes?size:"нет данных"));
     label(1240,726,1770,0,ICE,buf);
@@ -644,7 +644,7 @@ static void compose(void) {
     memcpy(screen,backdrop,sizeof(screen));
     layers(143,102,AQUA);
     label(200,114,965,1,WHITE,"PS4 Custom Backup");
-    label(542,112,800,0,ICE,"01.26");
+    label(542,112,800,0,ICE,"01.27");
     if (state.active_user_name[0]) label(1020,112,1430,0,ICE,state.active_user_name);
     bool connected = state.usb_path[0] != 0;
     dot(1517,103,7,connected ? 0xff5dffd7 : 0xffffcd83);
@@ -667,6 +667,7 @@ static void compose(void) {
             "Свободное место неизвестно. Большой архив может заполнить диск." :
             "Откройте /data и отметьте файлы. Содержимое папки бэкапов исключено.");
         label(176,686,1740,0,ICE,confirm ?
+            state.usb_backup?"Создать копию на USB? Проверьте свободное место сами.":
             "Создать копию в /data/PS4BACKUP/? Проверьте свободное место сами." :
             state.keyboard ? "Пробел  Отметить     /     F9  Копировать" : "Влево + X  Отметить     /     OPTIONS  Копировать");
         box(116,936,1688,1,ICE,112);
@@ -684,7 +685,7 @@ static void compose(void) {
         label(176,634,1740,0,ICE,state.failed ?
               "Проверьте журнал. Выберите отдельный файл в проводнике." :
               state.partial ? "Не все файлы доступны. Подробности в журнале." : "Для переноса на флешку откройте С PS4 на USB.");
-        label(176,711,1740,0,ICE,"/data/PS4BACKUP/");
+        label(176,711,1740,0,ICE,state.backup_store[0]?state.backup_store:BACKUP_DIR);
         box(116,936,1688,1,ICE,112);
         label(116,997,1790,0,WHITE,state.keyboard ? "Enter  Продолжить      /      Esc  Назад      /      F2  Журнал" : "X  Продолжить       /       Круг  Назад       /       Квадрат  Журнал");
         return;

@@ -103,19 +103,20 @@ const char *error_name(int code) {
 static const char *step = "";
 const char *storage_step(void) { return step; }
 
-bool prepare_storage(void) {
+bool prepare_storage_at(const char *path) {
     step = "open";
-    int fd = open(BACKUP_DIR, O_DIRECTORY | O_RDONLY | O_NOFOLLOW);
+    int fd = open(path, O_DIRECTORY | O_RDONLY | O_NOFOLLOW);
     if (fd < 0 && errno == ENOENT) {
         step = "mkdir";
-        if (mkdir_p(BACKUP_DIR,0700)) return false;
+        if (mkdir_p(path,0700)) return false;
         step = "open";
-        fd = open(BACKUP_DIR, O_DIRECTORY | O_RDONLY | O_NOFOLLOW);
+        fd = open(path, O_DIRECTORY | O_RDONLY | O_NOFOLLOW);
     }
     if (fd < 0) return false;
     step = "close dir";
     if (close(fd)) return false;
-    char probe[] = BACKUP_DIR "/.test-XXXXXX";
+    char probe[256];
+    if(snprintf(probe,sizeof probe,"%s/.test-XXXXXX",path)>=(int)sizeof probe){errno=ENAMETOOLONG;return false;}
     step = "mkstemp";
     fd = mkstemp(probe);
     if (fd < 0) return false;
@@ -142,6 +143,7 @@ bool prepare_storage(void) {
     step = "OK";
     return true;
 }
+bool prepare_storage(void){return prepare_storage_at(BACKUP_DIR);}
 
 bool can_read_db(void) {
     FILE *db = fopen("/system_data/priv/mms/app.db", "rb");
