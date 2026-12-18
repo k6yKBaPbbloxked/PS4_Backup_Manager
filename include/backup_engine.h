@@ -65,5 +65,6 @@ int scan_backups(const char *store, char slots[][64], int max_slots);
 int backup_create(const char *store, const BackupOptions *opts);
 
 int usb_slots(const char *usb, char slots[][64], int limit);
+bool usb_backup_base(const char *usb, char *out, size_t cap);
 const char *transfer_slot(const char *usb, const char *name, bool importing);
 #endif

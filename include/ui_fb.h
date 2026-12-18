@@ -26,6 +26,8 @@ typedef struct {
     unsigned files[CATEGORY_COUNT];
     bool writable, db_readable, system_readable;
     char usb_path[64];
+    char backup_store[128];
+    bool usb_backup;
     char update_path[128];
     bool update_confirm;
     uint64_t disk_free_bytes;

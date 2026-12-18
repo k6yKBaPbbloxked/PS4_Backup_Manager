@@ -18,6 +18,7 @@ int readable_info(const char *path, struct stat *info);
 const char *storage_step(void);
 const char *error_name(int code);
 bool prepare_storage(void);
+bool prepare_storage_at(const char *path);
 bool can_read_db(void);
 bool find_usb_mount(char *out_path, size_t max_len);
 uint64_t get_free_space(const char *mount_path);
