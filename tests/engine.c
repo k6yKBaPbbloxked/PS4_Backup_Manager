@@ -74,7 +74,12 @@ int main(void){
  put("usb/PS4/EXPORT/BACKUP/20000101_0101_00/test","old format");
  assert(view_archive("usb","20000101_0101_00",true) && view.legacy);
  assert(!transfer_slot("usb","20000101_0101_00",true));
- discover_imports();assert(!imports.error && !imports.count);
+ discover_imports();assert(!imports.error && !imports.count && !path_exists(IMPORT_ROOT));
+ assert(!mkdir_p("usb_import0/PS4IMPORT/user/app/CUSA00444",0700));
+ put("usb_import0/PS4IMPORT/user/app/CUSA00444/app.pkg","usb game");
+ discover_imports();assert(!imports.error && imports.count==1);
+ assert(use_import(0) && !strcmp(user_source(),"usb_import0/PS4IMPORT/user"));
+ assert(!rename("usb_import0/PS4IMPORT", "usb_moved"));
  assert(!mkdir_p(IMPORT_ROOT "/DCIM/phone/user/home/02/savedata/CUSA00222",0700));
  put(IMPORT_ROOT "/DCIM/phone/user/home/02/savedata/CUSA00222/data","save");
  assert(!mkdir_p(IMPORT_ROOT "/DCIM/phone/user/app/CUSA00222",0700));

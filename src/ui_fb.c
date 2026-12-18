@@ -519,10 +519,10 @@ static void draw_categories(void) {
     }
     if(state.import_picker){
         label(116,242,1790,2,WHITE,"Импорт с диска PS4");
-        label(116,302,1790,0,AQUA,"/data/PS4IMPORT/    Выберите один источник. Смена сбросит выбор категорий");
+        label(116,302,1790,0,AQUA,"/data/PS4IMPORT/ или USB/PS4IMPORT/    Выберите источник");
         if(!imports.count){
             label(116,420,1780,1,WHITE,imports.error?"Нет доступа к папке импорта":"Данные для импорта не найдены");
-            label(116,510,1780,0,ICE,"Пример структуры папок для сохранений");
+            label(116,510,1780,0,ICE,"При EACCES: данные на USB/PS4IMPORT/user/ или выберите папку вправо");
             label(116,575,1780,1,AQUA,"/data/PS4IMPORT/user/home/<ID>/savedata/");
             label(116,676,1780,0,ICE,"Другие папки внутри user    app   patch   appmeta   addcont   av_contents");
             if(imports.error){
@@ -657,7 +657,7 @@ static void compose(void) {
     memcpy(screen,backdrop,sizeof(screen));
     layers(143,102,AQUA);
     label(200,114,965,1,WHITE,"PS4 Custom Backup");
-    label(542,112,800,0,ICE,"01.28");
+    label(542,112,800,0,ICE,"01.29");
     if (state.active_user_name[0]) label(1020,112,1430,0,ICE,state.active_user_name);
     bool connected = state.usb_path[0] != 0;
     dot(1517,103,7,connected ? 0xff5dffd7 : 0xffffcd83);

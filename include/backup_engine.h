@@ -23,6 +23,9 @@ enum Category { GAMES, SAVES, CAPTURES, PREFERENCES, DLC, TROPHIES, DATABASES, T
 BackupOptions backup_options(unsigned mask);
 #define THEME_MOUNT_ROOT "/mnt/sandbox/pfsmnt"
 #define IMPORT_ROOT "/data/PS4IMPORT"
+#ifndef IMPORT_USB_PREFIX
+#define IMPORT_USB_PREFIX "/mnt/usb"
+#endif
 #define IMPORT_LIMIT 32
 typedef struct { char paths[IMPORT_LIMIT][256]; int count,error; bool partial; } ImportList;
 extern ImportList imports;

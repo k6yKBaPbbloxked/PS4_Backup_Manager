@@ -174,9 +174,17 @@ static void scan_imports(const char *root,unsigned depth,unsigned *budget){
 }
 void discover_imports(void){
     memset(&imports,0,sizeof imports);
-    if(mkdir_p(IMPORT_ROOT,0700)){imports.error=errno;return;}
     unsigned budget=2048;
     scan_imports(IMPORT_ROOT,0,&budget);
+    int local_error=imports.error==ENOENT?0:imports.error;
+    for(int i=0;i<8 && budget && imports.count<IMPORT_LIMIT;i++){
+        char root[256];
+        snprintf(root,sizeof root,IMPORT_USB_PREFIX "%d/PS4IMPORT",i);
+        if(accessible_dir(root)){imports.error=0;scan_imports(root,0,&budget);}
+        snprintf(root,sizeof root,IMPORT_USB_PREFIX "%d/user",i);
+        if(accessible_dir(root)){imports.error=0;scan_imports(root,0,&budget);}
+    }
+    imports.error=imports.count?0:local_error;
     qsort(imports.paths,imports.count,sizeof imports.paths[0],compare_paths);
     log_msg("Импорт: найдено %d, неполный поиск %d, код %d",imports.count,imports.partial,imports.error);
 }
