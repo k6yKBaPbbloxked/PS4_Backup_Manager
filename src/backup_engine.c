@@ -880,7 +880,6 @@ static int create_checked(const char *store, const BackupOptions *opts) {
                 (unsigned long long)total_bytes);
     } else if (disk_free <= reserve || total_bytes > disk_free - reserve) {
         log_msg("Нужно %.2f ГБ с резервом, доступно %.2f ГБ",1.0+total_bytes/1073741824.0,disk_free/1073741824.0);
-        notify_ps4("PKG_BACKUP: Check source files and local free space");
         return -1;
     }
 
@@ -895,7 +894,6 @@ static int create_checked(const char *store, const BackupOptions *opts) {
         }
     }
 
-    notify_ps4("PKG_BACKUP: Backup started (%s)", slot_name);
     reset_payload();
     tree_start(backup_root);
     uint64_t done_bytes = 0;

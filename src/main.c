@@ -142,7 +142,6 @@ static void refresh(UiState *state) {
     state->db_readable = can_read_db();
     const char *msg = state->db_readable ? "app.db: чтение доступно" : "app.db: чтение не подтверждено";
     log_msg("%s", msg);
-    notify_ps4("PS4 Backup | %s", msg);
 }
 
 static void run_backup(UiState *state, bool only, bool confirmed) {
@@ -551,11 +550,17 @@ static void handle_input(UiState *state, uint32_t buttons) {
     } else if (state->choosing) {
         choose_categories(state,buttons);
     } else if(state->menu_index==UPDATE && (buttons & ORBIS_PAD_BUTTON_CROSS)){
+        state->busy=true;
+        state->update_downloading=true;
+        ui_set_progress("Обновление","Подключение к GitHub",0,0);
         int rc=update_pkg_download(state->update_path,sizeof state->update_path);
+        state->busy=false;
+        state->update_downloading=false;
         if(rc<0){
             snprintf(state->status,sizeof state->status,"Загрузка релиза GitHub: ошибка %d",rc);
             log_msg("Загрузка PKG с GitHub: %d",rc);
             state->update_confirm=false;
+            notify_ps4("Ошибка загрузки обновления (%d)",rc);
         }else{
             state->update_confirm=true;
             snprintf(state->status,sizeof state->status,"PKG проверен: %s / OPTIONS — установить",state->update_path);
@@ -616,11 +621,11 @@ static void handle_input(UiState *state, uint32_t buttons) {
 
 int main(void) {
     if (!ui_init()) {
-        notify_ps4("PS4 Custom Backup 01.27: VideoOut initialization failed");
+        notify_ps4("PS4 Custom Backup 01.28: VideoOut initialization failed");
         return 1;
     }
     UiState *state = ui_get_state();
-    log_msg("Интерфейс запущен: 01.27");
+    log_msg("Интерфейс запущен: 01.28");
     /* Run before UserService, Pad and source scanning. UI is ready for diagnostics. */
     ui_render();
     int access_result = system_access_init();
@@ -637,8 +642,7 @@ int main(void) {
         log_msg("Доступ %s: %s (%d)", probe_paths[i], error ? error_name(error) : "OK", error);
     }
     if (startup_log) log_close();
-    notify_ps4("PS4 Backup 01.27 | %s | /user: %s", system_access_message(access_result),
-               state->system_readable ? "чтение есть" : "нет доступа");
+    if (state->system_readable) notify_ps4("Jailbroken!");
     int user_init = sceUserServiceInitialize(NULL);
     int pad_init = scePadInit();
     if (user_init < 0) log_msg("UserService: 0x%08X", (unsigned)user_init);
@@ -649,7 +653,7 @@ int main(void) {
     state->pad_missing = pad < 0;
     refresh(state);
     discover_imports();
-    if(update_pkg_find(state->update_path,sizeof state->update_path)) notify_ps4("PS4 Backup: найден PKG обновления в %s",state->update_path);
+    update_pkg_find(state->update_path,sizeof state->update_path);
     ui_render();
 
     unsigned ticks = 0;
