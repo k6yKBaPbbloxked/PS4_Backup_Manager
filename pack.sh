@@ -8,6 +8,7 @@ dir="$work/PKG_BACKUP_unprivileged"
 mkdir -p "$dir/assets/sce_sys"
 cp -r src include tests ps4-libjbc docs Makefile build.sh README.md LICENSE "$dir/"
 cp assets/sce_sys/icon0.png "$dir/assets/sce_sys/"
+cp assets/ca-bundle.pem assets/ca-bundle.LICENSE "$dir/assets/"
 (cd "$dir" && bash tests/run.sh)
 (cd "$work" && zip -qr bundle.zip PKG_BACKUP_unprivileged)
 mv "$work/bundle.zip" "$file"

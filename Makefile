@@ -8,7 +8,7 @@ endif
 TITLE        := PS4 Custom Backup
 TITLE_ID     := CUSA99001
 CONTENT_ID   := IV0000-$(TITLE_ID)_00-CUSTOMBACKUP0000
-VERSION      := 01.28
+VERSION      := 01.29
 PKG_NAME     := PS4BACKUP.pkg
 PATCH_NAME   := PS4BACKUP_PATCH.pkg
 
@@ -69,10 +69,11 @@ $(PKG_NAME): $(BUILD_DIR)/eboot.bin $(BUILD_DIR)/param.sfo
 	cp $(ASSETS_DIR)/dummy.bin $(BUILD_DIR)/pkg/
 	cp $(BUILD_DIR)/param.sfo $(BUILD_DIR)/pkg/sce_sys/
 	cp $(ASSETS_DIR)/sce_sys/icon0.png $(BUILD_DIR)/pkg/sce_sys/
+	cp $(ASSETS_DIR)/ca-bundle.pem $(BUILD_DIR)/pkg/
 	@mkdir -p $(BUILD_DIR)/pkg/sce_module $(BUILD_DIR)/pkg/sce_sys/about
 	cp $(OO_PS4_TOOLCHAIN)/samples/hello_world/sce_module/libc.prx $(OO_PS4_TOOLCHAIN)/samples/hello_world/sce_module/libSceFios2.prx $(BUILD_DIR)/pkg/sce_module/
 	cp $(OO_PS4_TOOLCHAIN)/samples/hello_world/sce_sys/about/right.sprx $(BUILD_DIR)/pkg/sce_sys/about/
-	cd $(BUILD_DIR)/pkg && "$(abspath $(OO_PS4_TOOLCHAIN))/bin/linux/create-gp4" -out project.gp4 --content-id="$(CONTENT_ID)" --files "eboot.bin dummy.bin sce_sys/param.sfo sce_sys/icon0.png sce_sys/about/right.sprx sce_module/libc.prx sce_module/libSceFios2.prx"
+	cd $(BUILD_DIR)/pkg && "$(abspath $(OO_PS4_TOOLCHAIN))/bin/linux/create-gp4" -out project.gp4 --content-id="$(CONTENT_ID)" --files "eboot.bin dummy.bin ca-bundle.pem sce_sys/param.sfo sce_sys/icon0.png sce_sys/about/right.sprx sce_module/libc.prx sce_module/libSceFios2.prx"
 	$(PKG_TOOL) pkg_build $(BUILD_DIR)/pkg/project.gp4 .
 	mv -f $(CONTENT_ID).pkg $(PKG_NAME)
 	$(PKG_TOOL) pkg_validate --verbose $(PKG_NAME)
