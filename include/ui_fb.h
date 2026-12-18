@@ -30,6 +30,7 @@ typedef struct {
     bool usb_backup;
     char update_path[128];
     bool update_confirm;
+    bool update_downloading;
     uint64_t disk_free_bytes;
     char active_user_name[64];
     int menu_index;
