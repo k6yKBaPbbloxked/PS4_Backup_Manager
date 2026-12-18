@@ -277,6 +277,8 @@ static void suggest_source(int category){
     for(int i=0;i<8;i++){
         snprintf(root,sizeof root,"/mnt/usb%d/user",i);
         if(suggest_folder(root,category))return;
+        snprintf(root,sizeof root,"/mnt/usb%d/PS4IMPORT/user",i);
+        if(suggest_folder(root,category))return;
     }
     DIR *dir=open_folder("/data/PS4IMPORT");
     if(!dir)return;
@@ -557,8 +559,14 @@ static void handle_input(UiState *state, uint32_t buttons) {
         state->busy=false;
         state->update_downloading=false;
         if(rc<0){
-            snprintf(state->status,sizeof state->status,"Загрузка релиза GitHub: ошибка %d",rc);
-            log_msg("Загрузка PKG с GitHub: %d",rc);
+            if((unsigned)rc==0x8095f00c)
+                snprintf(state->status,sizeof state->status,"HTTPS: сертификат не доверен (0x%08X)",(unsigned)rc);
+            else if(rc==-19)
+                snprintf(state->status,sizeof state->status,"Набор CA недоступен. Проверьте /app0/ca-bundle.pem");
+            else if(rc==-14)
+                snprintf(state->status,sizeof state->status,"Нет места для PKG: /data/pkg, /data/nexHEN/pkgs, USB");
+            else snprintf(state->status,sizeof state->status,"Загрузка релиза GitHub: ошибка %d",rc);
+            log_msg("Загрузка PKG с GitHub: 0x%08X (%d)",(unsigned)rc,rc);
             state->update_confirm=false;
             notify_ps4("Ошибка загрузки обновления (%d)",rc);
         }else{
@@ -621,17 +629,19 @@ static void handle_input(UiState *state, uint32_t buttons) {
 
 int main(void) {
     if (!ui_init()) {
-        notify_ps4("PS4 Custom Backup 01.28: VideoOut initialization failed");
+        notify_ps4("PS4 Custom Backup 01.29: VideoOut initialization failed");
         return 1;
     }
     UiState *state = ui_get_state();
-    log_msg("Интерфейс запущен: 01.28");
+    log_msg("Интерфейс запущен: 01.29");
     /* Run before UserService, Pad and source scanning. UI is ready for diagnostics. */
     ui_render();
+    int trust_result = update_trust_prepare();
     int access_result = system_access_init();
     bool startup_log = prepare_storage();
     if (startup_log) log_init(BACKUP_DIR);
     log_msg("ps4-libjbc: %s (%d)", system_access_message(access_result), access_result);
+    log_msg("HTTPS CA: %s (%d)",trust_result>0?"загружены":"недоступны",trust_result);
     const char *probe_paths[] = {"/user", "/user/app", "/user/home", "/system_data/priv/mms"};
     for (unsigned i = 0; i < sizeof(probe_paths)/sizeof(probe_paths[0]); ++i) {
         errno = 0;

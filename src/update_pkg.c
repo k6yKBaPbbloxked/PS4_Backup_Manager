@@ -27,6 +27,11 @@ int update_pkg_find(char *out,size_t cap){
         if(strlen(paths[i])+1>cap)return 0;
         strcpy(out,paths[i]);return 1;
     }
+    for(int type=0;type<2;type++)for(int i=0;i<8;i++){
+        char path[160];
+        snprintf(path,sizeof path,"/mnt/usb%d/%s",i,type?"PS4BACKUP.pkg":"PS4BACKUP_PATCH.pkg");
+        if(valid(path) && strlen(path)+1<=cap){strcpy(out,path);return 1;}
+    }
     return 0;
 }
 int update_pkg_install(const char *path){
