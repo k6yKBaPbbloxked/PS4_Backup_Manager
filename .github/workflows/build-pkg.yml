@@ -46,11 +46,15 @@ jobs:
           cd "$RUNNER_TEMP/src/PKG_BACKUP_unprivileged"
           make -j"$(nproc)"
           test -s PS4BACKUP.pkg
+          test -s PS4BACKUP_PATCH.pkg
           cp PS4BACKUP.pkg "$GITHUB_WORKSPACE/PS4BACKUP.pkg"
+          cp PS4BACKUP_PATCH.pkg "$GITHUB_WORKSPACE/PS4BACKUP_PATCH.pkg"
       - uses: actions/upload-artifact@v4
         with:
-          name: PS4_Backup-01.27
-          path: PS4BACKUP.pkg
+          name: PS4_Backup-01.28
+          path: |
+            PS4BACKUP.pkg
+            PS4BACKUP_PATCH.pkg
           if-no-files-found: error
 
 
@@ -63,15 +67,17 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: PS4_Backup-01.27
+          name: PS4_Backup-01.28
       - name: Publish verified package
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           pkg=PS4BACKUP.pkg
           test -s "$pkg"
+          patch=PS4BACKUP_PATCH.pkg
+          test -s "$patch"
           tag="build-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          gh release create "$tag" "$pkg" --repo "$GITHUB_REPOSITORY" \
+          gh release create "$tag" "$pkg" "$patch" --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" --prerelease \
             --title "PS4 Backup Manager - build $GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" \
-            --notes "01.27: прямой экспорт на USB при EACCES в /data/PS4BACKUP. Загрузка релиза GitHub и предпросмотр дубликатов. Проверка на физической PS4 требуется. Восстановление отключено. SHA-256: $(sha256sum "$pkg" | cut -d' ' -f1)"
+            --notes "01.28: одно уведомление Jailbroken! при доступе к /user, прогресс загрузки внизу, отдельный patch PKG для установленной полной версии. Установка патча на физической PS4 ещё не проверена. Полный PKG SHA-256: $(sha256sum "$pkg" | cut -d' ' -f1); patch PKG SHA-256: $(sha256sum "$patch" | cut -d' ' -f1)"

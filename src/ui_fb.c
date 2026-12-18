@@ -273,6 +273,19 @@ static void panel(void) {
 static void footer(void) {
     int y = 988;
     box(116,936,1688,1,ICE,112);
+    if (state.update_downloading) {
+        double fraction = state.bytes_total ? (double)state.bytes_done/state.bytes_total : 0;
+        if (fraction > 1) fraction = 1;
+        box(116,949,1688,10,INK,220);
+        box(116,949,(int)(1688*fraction),10,AQUA,256);
+        char progress[192];
+        if (state.bytes_total)
+            snprintf(progress,sizeof progress,"Обновление: %.0f%%  ·  %.1f / %.1f МБ  ·  %s",
+                     fraction*100,state.bytes_done/1048576.0,state.bytes_total/1048576.0,state.current_item);
+        else snprintf(progress,sizeof progress,"Обновление: %s",state.current_item);
+        label(116,1004,1800,0,WHITE,progress);
+        return;
+    }
     if (state.busy) {
         label(117,997,1790,0,WHITE,"Не выключайте консоль во время копирования");
         return;
@@ -644,7 +657,7 @@ static void compose(void) {
     memcpy(screen,backdrop,sizeof(screen));
     layers(143,102,AQUA);
     label(200,114,965,1,WHITE,"PS4 Custom Backup");
-    label(542,112,800,0,ICE,"01.27");
+    label(542,112,800,0,ICE,"01.28");
     if (state.active_user_name[0]) label(1020,112,1430,0,ICE,state.active_user_name);
     bool connected = state.usb_path[0] != 0;
     dot(1517,103,7,connected ? 0xff5dffd7 : 0xffffcd83);

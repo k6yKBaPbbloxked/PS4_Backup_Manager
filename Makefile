@@ -8,8 +8,9 @@ endif
 TITLE        := PS4 Custom Backup
 TITLE_ID     := CUSA99001
 CONTENT_ID   := IV0000-$(TITLE_ID)_00-CUSTOMBACKUP0000
-VERSION      := 01.27
+VERSION      := 01.28
 PKG_NAME     := PS4BACKUP.pkg
+PATCH_NAME   := PS4BACKUP_PATCH.pkg
 
 CC           := clang
 LD           := ld.lld
@@ -34,7 +35,7 @@ LDFLAGS      := -m elf_x86_64 -pie --script $(OO_PS4_TOOLCHAIN)/link.x \
                 $(OO_PS4_TOOLCHAIN)/lib/crt1.o
 LIBS         := -lc -lkernel -lSceSystemService -lScePad -lSceVideoOut -lSceUserService -lSceKeyboard -lSceSysmodule -lSceNet -lSceSsl -lSceHttp -lSceAppInstUtil
 
-all: $(PKG_NAME)
+all: $(PKG_NAME) $(PATCH_NAME)
 
 $(BUILD_DIR)/%.o: $(SRC_DIR)/%.c $(wildcard include/*.h)
 	@mkdir -p $(BUILD_DIR)
@@ -76,8 +77,19 @@ $(PKG_NAME): $(BUILD_DIR)/eboot.bin $(BUILD_DIR)/param.sfo
 	mv -f $(CONTENT_ID).pkg $(PKG_NAME)
 	$(PKG_TOOL) pkg_validate --verbose $(PKG_NAME)
 
+$(PATCH_NAME): $(PKG_NAME)
+	rm -rf $(BUILD_DIR)/patch-pkg $(BUILD_DIR)/patch-output
+	cp -a $(BUILD_DIR)/pkg $(BUILD_DIR)/patch-pkg
+	$(PKG_TOOL) sfo_setentry $(BUILD_DIR)/patch-pkg/sce_sys/param.sfo CATEGORY --type Utf8 --maxsize 4 --value gp
+	sed -i 's|<volume_type>pkg_ps4_app</volume_type>|<volume_type>pkg_ps4_patch</volume_type>|' $(BUILD_DIR)/patch-pkg/project.gp4
+	grep -q '<volume_type>pkg_ps4_patch</volume_type>' $(BUILD_DIR)/patch-pkg/project.gp4
+	@mkdir -p $(BUILD_DIR)/patch-output
+	$(PKG_TOOL) pkg_build $(BUILD_DIR)/patch-pkg/project.gp4 $(BUILD_DIR)/patch-output
+	mv -f $(BUILD_DIR)/patch-output/$(CONTENT_ID).pkg $(PATCH_NAME)
+	$(PKG_TOOL) pkg_validate --verbose $(PATCH_NAME)
+
 clean:
-	rm -rf $(BUILD_DIR) $(PKG_NAME) $(CONTENT_ID).pkg
+	rm -rf $(BUILD_DIR) $(PKG_NAME) $(PATCH_NAME) $(CONTENT_ID).pkg
 
 .PHONY: all clean
 
