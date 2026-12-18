@@ -1,6 +1,7 @@
 #!/bin/bash
 set -eu
 cd "$(dirname "$0")/.."
+python3 tests/trust.py
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 cp -r src include "$tmp/"
@@ -10,6 +11,7 @@ cc -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -no-pie -Itests -Iincl
 ASAN_OPTIONS=detect_leaks=0 "$tmp/update-test"
 sed -i "s|#define BACKUP_DIR .*|#define BACKUP_DIR \"$tmp/out\"|;s/4240000000ULL/8388608ULL/" "$tmp/include/fs_utils.h"
 sed -i "s|#define IMPORT_ROOT .*|#define IMPORT_ROOT \"$tmp/import\"|" "$tmp/include/backup_engine.h"
+sed -i 's|#define IMPORT_USB_PREFIX "/mnt/usb"|#define IMPORT_USB_PREFIX "usb_import"|' "$tmp/include/backup_engine.h"
 cc -O1 -fsanitize=address,undefined -no-pie -ffunction-sections -Wl,--gc-sections,--wrap=statfs -Itests -I"$tmp/include" tests/engine.c "$tmp"/src/{explorer,fs_utils,backup_engine,sfo_parser,integrity}.c -o "$tmp/test"
 cc -O1 -fsanitize=address,undefined -no-pie -Itests -Iinclude tests/phone.c -o "$tmp/phone"
 cc -O1 -fsanitize=address,undefined -no-pie -ffunction-sections -Wl,--gc-sections -Itests -Iinclude tests/stat.c -o "$tmp/stat-test"
