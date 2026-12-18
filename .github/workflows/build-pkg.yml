@@ -17,7 +17,7 @@ jobs:
       - name: Extract and check source distribution
         run: |
           unzip -q PKG_BACKUP_unprivileged_buildable.zip -d "$RUNNER_TEMP/src"
-          for item in src include tests ps4-libjbc docs Makefile build.sh README.md LICENSE assets/sce_sys/icon0.png; do
+          for item in src include tests ps4-libjbc docs Makefile build.sh README.md LICENSE assets/sce_sys/icon0.png assets/ca-bundle.pem assets/ca-bundle.LICENSE; do
             diff -r "$item" "$RUNNER_TEMP/src/PKG_BACKUP_unprivileged/$item"
           done
       - name: Host regression tests
@@ -51,7 +51,7 @@ jobs:
           cp PS4BACKUP_PATCH.pkg "$GITHUB_WORKSPACE/PS4BACKUP_PATCH.pkg"
       - uses: actions/upload-artifact@v4
         with:
-          name: PS4_Backup-01.28
+          name: PS4_Backup-01.29
           path: |
             PS4BACKUP.pkg
             PS4BACKUP_PATCH.pkg
@@ -67,7 +67,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: PS4_Backup-01.28
+          name: PS4_Backup-01.29
       - name: Publish verified package
         env:
           GH_TOKEN: ${{ github.token }}
@@ -80,4 +80,4 @@ jobs:
           gh release create "$tag" "$pkg" "$patch" --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" --prerelease \
             --title "PS4 Backup Manager - build $GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" \
-            --notes "01.28: одно уведомление Jailbroken! при доступе к /user, прогресс загрузки внизу, отдельный patch PKG для установленной полной версии. Установка патча на физической PS4 ещё не проверена. Полный PKG SHA-256: $(sha256sum "$pkg" | cut -d' ' -f1); patch PKG SHA-256: $(sha256sum "$patch" | cut -d' ' -f1)"
+            --notes "01.29: импорт ищет доступные данные на USB при EACCES в /data; HTTPS загружает проверенный набор CA перед ps4-libjbc и следует только HTTPS редиректам. Нужна проверка на физической PS4. Полный PKG SHA-256: $(sha256sum "$pkg" | cut -d' ' -f1); patch PKG SHA-256: $(sha256sum "$patch" | cut -d' ' -f1)"
