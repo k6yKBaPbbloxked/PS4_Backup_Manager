@@ -12,6 +12,9 @@ int probe_write(const char *path);
 #define FAT32_SPLIT_CHUNK_SIZE (4240000000ULL)
 
 #define BACKUP_DIR "/data/PS4BACKUP"
+#ifndef USB_MOUNT_PREFIX
+#define USB_MOUNT_PREFIX "/mnt/usb"
+#endif
 struct stat;
 int file_info(int fd,struct stat *st);
 int readable_info(const char *path, struct stat *info);
@@ -21,6 +24,7 @@ bool prepare_storage(void);
 bool prepare_storage_at(const char *path);
 bool can_read_db(void);
 bool find_usb_mount(char *out_path, size_t max_len);
+int list_usb_mounts(char paths[][64], int limit);
 uint64_t get_free_space(const char *mount_path);
 int mkdir_p(const char *path, int mode);
 bool path_exists(const char *path);
