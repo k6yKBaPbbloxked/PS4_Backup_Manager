@@ -21,10 +21,10 @@ int main(void){
  assert(update_pkg_find(path,sizeof path));assert(!update_pkg_install(path) && installs==1);
  h[0x77]=0x1e;installed_is_app=0;
  f=fopen(UPDATE_DIR1 "/PS4BACKUP_PATCH.pkg","wb");assert(f);assert(fwrite(h,1,sizeof h,f)==sizeof h);fclose(f);
- assert(update_pkg_find(path,sizeof path) && strstr(path,"PATCH.pkg"));
- assert(!update_pkg_install(path) && installs==2);
- h[0x41]='X';f=fopen(path,"wb");assert(f);fwrite(h,1,sizeof h,f);fclose(f);
  assert(update_pkg_find(path,sizeof path) && !strstr(path,"PATCH.pkg"));
- assert(update_pkg_install(UPDATE_DIR1 "/PS4BACKUP_PATCH.pkg")<0 && installs==2);
- puts("PASS: update package identity and install confirmation path");
+ assert(update_pkg_install(UPDATE_DIR1 "/PS4BACKUP_PATCH.pkg")<0 && installs==1);
+ h[0x41]='X';f=fopen(path,"wb");assert(f);fwrite(h,1,sizeof h,f);fclose(f);
+ assert(!update_pkg_find(path,sizeof path));
+ assert(update_pkg_install(UPDATE_DIR1 "/PS4BACKUP_PATCH.pkg")<0 && installs==1);
+ puts("PASS: full update identity, reject incompatible patch and corrupt package");
 }

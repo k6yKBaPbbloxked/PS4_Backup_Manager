@@ -10,6 +10,8 @@ cc -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -no-pie -Iinclude -Ips
 ASAN_OPTIONS=detect_leaks=0 "$tmp/system-access"
 cc -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -no-pie -Itests -Iinclude -DUPDATE_DIR1=\"$tmp/update1\" -DUPDATE_DIR2=\"$tmp/update2\" tests/update.c src/update_pkg.c -o "$tmp/update-test"
 ASAN_OPTIONS=detect_leaks=0 "$tmp/update-test"
+cc -O1 -Wall -Wextra -Werror -Iinclude tests/update_version.c -o "$tmp/update-version"
+"$tmp/update-version"
 sed -i "s|#define BACKUP_DIR .*|#define BACKUP_DIR \"$tmp/out\"|;s/4240000000ULL/8388608ULL/" "$tmp/include/fs_utils.h"
 sed -i "s|#define IMPORT_ROOT .*|#define IMPORT_ROOT \"$tmp/import\"|" "$tmp/include/backup_engine.h"
 sed -i 's|#define IMPORT_USB_PREFIX "/mnt/usb"|#define IMPORT_USB_PREFIX "usb_import"|' "$tmp/include/backup_engine.h"
