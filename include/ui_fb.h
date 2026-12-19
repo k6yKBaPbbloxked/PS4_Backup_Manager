@@ -14,7 +14,8 @@ typedef struct {
     int category;
     int row, item_rows;
     bool picking;
-    bool source_picker, import_picker;
+    bool source_picker, import_picker, stock_browse, stock_preview;
+    StockSummary stock;
     int import_row,ftp_row;
     bool ftp_view;
     bool preview, archived, preview_ok;

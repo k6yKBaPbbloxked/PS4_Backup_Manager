@@ -69,6 +69,15 @@ int backup_create(const char *store, const BackupOptions *opts);
 
 int usb_slots(const char *usb, char slots[][64], int limit);
 int stock_backup_count(const char *usb);
+typedef struct {
+    char folder[896];
+    unsigned parts, missing, unreadable;
+    uint64_t bytes;
+    bool has_start;
+} StockSummary;
+// Select a stock backup folder or any archive*.dat part. Fills view with all
+// readable parts in numeric order for a read-only preview; never extracts data.
+bool stock_inspect(const char *path, StockSummary *summary);
 bool usb_backup_base(const char *usb, char *out, size_t cap);
 const char *transfer_slot(const char *usb, const char *name, bool importing);
 #endif
