@@ -647,7 +647,9 @@ static void handle_input(UiState *state, uint32_t buttons) {
         state->busy=false;
         state->update_downloading=false;
         if(rc<0){
-            if((unsigned)rc==0x8095f00c)
+            if((unsigned)rc==0x80431073)
+                snprintf(state->status,sizeof state->status,"HTTPS: заголовок ответа слишком велик (0x%08X)",(unsigned)rc);
+            else if((unsigned)rc==0x8095f00c)
                 snprintf(state->status,sizeof state->status,"HTTPS: сертификат не доверен (0x%08X)",(unsigned)rc);
             else if(rc==-19)
                 snprintf(state->status,sizeof state->status,"Набор CA недоступен. Проверьте /app0/ca-bundle.pem");
@@ -657,6 +659,10 @@ static void handle_input(UiState *state, uint32_t buttons) {
             log_msg("Загрузка PKG с GitHub: 0x%08X (%d)",(unsigned)rc,rc);
             state->update_confirm=false;
             notify_ps4("Ошибка загрузки обновления (%d)",rc);
+        }else if(rc==2){
+            state->update_confirm=false;
+            snprintf(state->status,sizeof state->status,"Уже установлена новая версия");
+            notify_ps4("Уже установлена новая версия");
         }else{
             state->update_confirm=true;
             snprintf(state->status,sizeof state->status,"PKG проверен: %s / OPTIONS — установить",state->update_path);
@@ -721,11 +727,11 @@ static void handle_input(UiState *state, uint32_t buttons) {
 
 int main(void) {
     if (!ui_init()) {
-        notify_ps4("PS4 Custom Backup 01.32: VideoOut initialization failed");
+        notify_ps4("PS4 Custom Backup 01.33: VideoOut initialization failed");
         return 1;
     }
     UiState *state = ui_get_state();
-    log_msg("Интерфейс запущен: 01.32");
+    log_msg("Интерфейс запущен: 01.33");
     /* Run before UserService, Pad and source scanning. UI is ready for diagnostics. */
     ui_render();
     int trust_result = update_trust_prepare();

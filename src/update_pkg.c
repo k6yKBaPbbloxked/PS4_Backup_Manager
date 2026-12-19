@@ -7,8 +7,7 @@
 #include <errno.h>
 
 #define TARGET_CONTENT_ID "IV0000-CUSA99001_00-CUSTOMBACKUP0000"
-static const char *paths[]={UPDATE_DIR1 "/PS4BACKUP_PATCH.pkg",UPDATE_DIR2 "/PS4BACKUP_PATCH.pkg",
-                           UPDATE_DIR1 "/PS4BACKUP.pkg",UPDATE_DIR2 "/PS4BACKUP.pkg"};
+static const char *paths[]={UPDATE_DIR1 "/PS4BACKUP.pkg",UPDATE_DIR2 "/PS4BACKUP.pkg"};
 static int valid(const char *path){
     struct stat st; unsigned char head[0x80];
     if(readable_info(path,&st) || !S_ISREG(st.st_mode) || st.st_size<0x10000)return 0;
@@ -17,7 +16,7 @@ static int valid(const char *path){
     fclose(f);
     unsigned type=(unsigned)head[0x74]<<24 | (unsigned)head[0x75]<<16 |
                   (unsigned)head[0x76]<<8 | head[0x77];
-    return ok && !memcmp(head,"\177CNT",4) && (type==0x1a || type==0x1e) &&
+    return ok && !memcmp(head,"\177CNT",4) && type==0x1a &&
         !memcmp(head+0x40,TARGET_CONTENT_ID,strlen(TARGET_CONTENT_ID)) &&
         head[0x40+strlen(TARGET_CONTENT_ID)]==0;
 }
@@ -27,9 +26,9 @@ int update_pkg_find(char *out,size_t cap){
         if(strlen(paths[i])+1>cap)return 0;
         strcpy(out,paths[i]);return 1;
     }
-    for(int type=0;type<2;type++)for(int i=0;i<8;i++){
+    for(int i=0;i<8;i++){
         char path[160];
-        snprintf(path,sizeof path,"/mnt/usb%d/%s",i,type?"PS4BACKUP.pkg":"PS4BACKUP_PATCH.pkg");
+        snprintf(path,sizeof path,"/mnt/usb%d/PS4BACKUP.pkg",i);
         if(valid(path) && strlen(path)+1<=cap){strcpy(out,path);return 1;}
     }
     return 0;
