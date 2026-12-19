@@ -44,7 +44,9 @@ typedef struct { ViewFile rows[VIEW_LIMIT]; char root[256]; int count; unsigned 
 extern Preview view;
 void view_begin(void);
 void view_add(const char *prefix,const char *suffix,uint64_t size);
-bool view_archive(const char *usb,const char *name,bool importing);
+#define SECONDARY_ARCHIVE "/user/PS4BACKUP"
+const char *local_archive(bool secondary);
+bool view_archive(const char *usb,const char *name,bool importing,bool secondary);
 int list_items(int cat);
 int filter_count(int cat);
 void clear_filters(void);
@@ -79,5 +81,7 @@ typedef struct {
 // readable parts in numeric order for a read-only preview; never extracts data.
 bool stock_inspect(const char *path, StockSummary *summary);
 bool usb_backup_base(const char *usb, char *out, size_t cap);
-const char *transfer_slot(const char *usb, const char *name, bool importing);
+enum TransferResult { TRANSFER_ERROR=-1, TRANSFER_DONE, TRANSFER_DUPLICATE, TRANSFER_CONFIRM };
+enum TransferResult transfer_slot(const char *usb, const char *name, bool importing,
+                                  bool secondary, bool confirmed, char message[160]);
 #endif
