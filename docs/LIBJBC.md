@@ -43,7 +43,7 @@ jbc_set_cred, повторное чтение и сравнение прав/к�
 проверяющий успех, отсутствие kernel API, ошибки этапов и откат.
 Mock-тест не выполняет kernel-вызовы и не доказывает работу на PS4.
 `bash pack.sh`: проверки и обновление исходного ZIP.
-`OO_PS4_TOOLCHAIN=/path/to/OpenOrbis/PS4Toolchain make -j2`: PS4BACKUP.pkg и PS4BACKUP_PATCH.pkg. Патч имеет CATEGORY `gp`, требует установленную полную версию с тем же Title ID; установка на физической консоли ещё не подтверждена.
+`OO_PS4_TOOLCHAIN=/path/to/OpenOrbis/PS4Toolchain make -j2`: PS4BACKUP.pkg. Публикация PS4BACKUP_PATCH.pkg приостановлена после BGFT 0x80990050 на физической консоли: простое переключение GP4 и CATEGORY не подтверждает совместимость патча с базовой установкой.
 CI собирает архив, валидирует PKG и публикует prerelease при push в main.
 
 На PS4: проверить версию 01.24, уведомление libjbc и журнал; открыть список игр
