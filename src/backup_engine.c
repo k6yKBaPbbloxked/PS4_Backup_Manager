@@ -973,6 +973,22 @@ int usb_slots(const char *usb, char slots[][64], int limit) {
     char base[128];
     return usb_base(usb, base, false) ? scan_backups(base, slots, limit) : 0;
 }
+int stock_backup_count(const char *usb) {
+    char base[128];
+    if(!usb_base(usb,base,false))return 0;
+    DIR *dir=open_folder(base);
+    if(!dir)return 0;
+    int count=0;
+    struct dirent *entry;
+    while(count<128 && (entry=readdir(dir))){
+        if(entry->d_name[0]=='.' || strlen(entry->d_name)>63)continue;
+        char path[256];struct stat st;
+        if(snprintf(path,sizeof path,"%s/%s/archive.dat",base,entry->d_name)>=(int)sizeof path)continue;
+        if(!readable_info(path,&st) && S_ISREG(st.st_mode))count++;
+    }
+    closedir(dir);
+    return count;
+}
 bool usb_backup_base(const char *usb,char *out,size_t cap){
     char base[128];
     if(!usb_base(usb,base,true) || strlen(base)+1>cap)return false;

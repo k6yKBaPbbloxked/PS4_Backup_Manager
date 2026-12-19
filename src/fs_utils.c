@@ -153,19 +153,27 @@ bool can_read_db(void) {
     return ok;
 }
 
-bool find_usb_mount(char *out_path, size_t max_len) {
-    if (!max_len) return false;
-    out_path[0] = 0;
+int list_usb_mounts(char paths[][64], int limit) {
+    if (!paths || limit <= 0) return 0;
+    int count=0;
     for (int i = 0; i < 8; i++) {
         char candidate[64];
-        snprintf(candidate, sizeof(candidate), "/mnt/usb%d", i);
+        snprintf(candidate, sizeof(candidate), USB_MOUNT_PREFIX "%d", i);
         DIR *dir = open_folder(candidate);
         if (!dir) continue;
         closedir(dir);
-        snprintf(out_path, max_len, "%s", candidate);
-        return true;
+        snprintf(paths[count++],64,"%s",candidate);
+        if(count==limit)break;
     }
-    return false;
+    return count;
+}
+
+bool find_usb_mount(char *out_path, size_t max_len) {
+    if (!max_len) return false;
+    char mounts[8][64];
+    int count=list_usb_mounts(mounts,8);
+    snprintf(out_path,max_len,"%s",count?mounts[0]:"");
+    return count>0;
 }
 
 uint64_t get_free_space(const char *mount_path) {
