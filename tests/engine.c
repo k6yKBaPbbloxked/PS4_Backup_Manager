@@ -77,6 +77,15 @@ int main(void){
  assert(!mkdir_p("usb/PS4/EXPORT/BACKUP/201503180030_00",0700));
  put("usb/PS4/EXPORT/BACKUP/201503180030_00/archive.dat","SCECAF");
  assert(stock_backup_count("usb")==1);
+ put("usb/PS4/EXPORT/BACKUP/201503180030_00/archive0001.dat","first part");
+ put("usb/PS4/EXPORT/BACKUP/201503180030_00/archive0003.dat","third part");
+ StockSummary stock;
+ assert(stock_inspect("usb/PS4/EXPORT/BACKUP/201503180030_00/archive0003.dat",&stock));
+ assert(stock.parts==3 && stock.missing==1 && stock.unreadable==0 && stock.has_start);
+ assert(stock.bytes==6+10+10 && view.count==3 && view.total==3);
+ assert(!strcmp(view.rows[0].path,"archive.dat") && !strcmp(view.rows[2].path,"archive0003.dat"));
+ assert(stock_inspect(stock.folder,&stock) && stock.parts==3 && stock.missing==1);
+ assert(!stock_inspect("usb/PS4/EXPORT/BACKUP/20000101_0101_00",&stock));
  put("usb/PS4/EXPORT/BACKUP/20000101_0101_00/manifest.json","{\n  \"format\": \"PS4_NON_DESTRUCTIVE_BACKUP_V2\",\n  \"titles\": []\n}\n");
  put("usb/PS4/EXPORT/BACKUP/20000101_0101_00/test","old format");
  assert(view_archive("usb","20000101_0101_00",true) && view.legacy);
