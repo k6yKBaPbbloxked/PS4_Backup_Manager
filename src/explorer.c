@@ -17,8 +17,17 @@ static bool under(const char *path, const char *root) {
     size_t n = strlen(root);
     return !strncmp(path,root,n) && (!path[n] || path[n]=='/');
 }
+static bool archive_path(const char *path){
+    if(under(path,BACKUP_DIR) || under(path,SECONDARY_ARCHIVE))return true;
+    size_t n=strlen(USB_MOUNT_PREFIX);
+    if(strncmp(path,USB_MOUNT_PREFIX,n) || path[n]<'0' || path[n]>'7')return false;
+    const char *tail=path+n+1;
+    const char *base="/PS4/EXPORT/BACKUP";
+    size_t len=strlen(base);
+    return !strncasecmp(tail,base,len) && (!tail[len] || tail[len]=='/');
+}
 static bool excluded(const char *path) {
-    return !strcasecmp(path,BACKUP_DIR) || !strcmp(path,"/dev") ||
+    return archive_path(path) || !strcmp(path,"/dev") ||
            !strcmp(path,"/proc") || !strcmp(path,"/sys");
 }
 static bool child(char *out, const char *parent, const char *name) {
@@ -95,7 +104,7 @@ void browse(const char *path){
         if(entry->d_type!=DT_DIR && entry->d_type!=DT_REG && entry->d_type!=DT_UNKNOWN)continue;
         char p[PATH_CAP];
         if(!child(p,next,name)){skipped++;continue;}
-        if((excluded(p) && strcmp(p,BACKUP_DIR)) || listed(p,fixed))continue;
+        if((excluded(p) && !archive_path(p)) || listed(p,fixed))continue;
         if(E.count==PICK_MAX){E.incomplete=true;break;}
         struct stat st;
         if(readable_info(p,&st)){
@@ -117,7 +126,7 @@ void browse(const char *path){
         snprintf(E.message,sizeof E.message,"Список неполный  /  Недоступно %d  /  Пропущено %d  /  Показано %d",blocked,skipped,E.count);
     }else if(root && user_error){
         snprintf(E.message,sizeof E.message,"/user  %s (%d)   /   Показаны доступные пути",error_name(user_error),user_error);
-    }else if(under(next,BACKUP_DIR))message("Архив только для чтения. Вправо на файле для отправки MTP");
+    }else if(archive_path(next))message("Архив только для чтения. Вправо на файле для отправки MTP");
     else if(root)message("Диск PS4   /   Каталог /user доступен");
     else message("L1 / F3  Проверка записи   /   Влево + X  Отметить");
     log_msg("Список %s  записей %d  открытие %d  чтение %d  пропущено %d  недоступно %d",
@@ -125,7 +134,7 @@ void browse(const char *path){
     if(root)log_msg("Проверка /user  код %d",user_error);
 }
 bool marked(const char *path) {
-    if(under(path,BACKUP_DIR))return false;
+    if(archive_path(path))return false;
     for(int i=0;i<E.picked;i++) if(under(path,E.paths[i])) return true;
     return false;
 }
@@ -137,7 +146,7 @@ static void remove_tree(const char *path) {
     }
 }
 static void add(const char *path){
-    if(under(path,BACKUP_DIR) || marked(path)) return;
+    if(archive_path(path) || marked(path)) return;
     remove_tree(path);
     if(E.picked==PICK_MAX){ message("Достигнут лимит выбора"); return; }
     strcpy(E.paths[E.picked++],path);
@@ -152,7 +161,7 @@ void browse_key(uint32_t key){
         return;
     }
     if(key & ORBIS_PAD_BUTTON_L1){
-        if(under(E.cwd,BACKUP_DIR)){message("Архив только для чтения");return;}
+        if(archive_path(E.cwd)){message("Архив только для чтения");return;}
         if(!under(E.cwd,"/data") && !(under(E.cwd,"/mnt") && !strncmp(E.cwd,"/mnt/usb",8) &&
             E.cwd[8]>='0' && E.cwd[8]<='7' && (!E.cwd[9] || E.cwd[9]=='/'))){
             message("Тест записи доступен в /data и на USB");return;
@@ -188,18 +197,18 @@ void browse_key(uint32_t key){
     }
     if(key & ORBIS_PAD_BUTTON_SQUARE){
         if(!strcmp(E.cwd,"/")){ message("Откройте папку для выбора всего содержимого"); return; }
-        if(under(E.cwd,BACKUP_DIR)){message("Архив нельзя добавить в копию");return;}
+        if(archive_path(E.cwd)){message("Архив нельзя добавить в копию");return;}
         if(E.incomplete){message("Неполный список. Выберите по одному или обновите R1");return;}
         if(marked(E.cwd)){ message("Сначала снимите отметку с родительской папки"); return; }
         bool all=true;
-        for(int i=0;i<E.count;i++) if(!under(E.items[i].path,BACKUP_DIR) && !marked(E.items[i].path)){ all=false; break; }
+        for(int i=0;i<E.count;i++) if(!archive_path(E.items[i].path) && !marked(E.items[i].path)){ all=false; break; }
         if(all) remove_tree(E.cwd);
         else for(int i=0;i<E.count;i++) add(E.items[i].path);
     } else if(key & ORBIS_PAD_BUTTON_CROSS){
         Item *it=&E.items[E.row];
         if(it->error){snprintf(E.message,sizeof E.message,"Чтение  %s (%d)   /   R1  Обновить",error_name(it->error),it->error);return;}
         if(it->dir && !E.mark) browse(it->path);
-        else if(under(it->path,BACKUP_DIR))message("Архив только для чтения. Вправо на файле для отправки MTP");
+        else if(archive_path(it->path))message("Архив только для чтения. Вправо на файле для отправки MTP");
         else if(marked(it->path)){
             remove_tree(it->path);
             if(marked(it->path)) message("Уже входит в отмеченную папку");

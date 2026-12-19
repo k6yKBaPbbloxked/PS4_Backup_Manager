@@ -18,7 +18,8 @@ typedef struct {
     StockSummary stock;
     int import_row,ftp_row;
     bool ftp_view;
-    bool preview, archived, preview_ok;
+    bool preview, archived, preview_ok, secondary_archive, transfer_confirm;
+    char reviewed_store[128];
     int cursor;
     char preview_usb[64];
     unsigned mask, unavailable, partial_mask;
@@ -44,7 +45,7 @@ typedef struct {
     char current_item[256];
     uint64_t bytes_done, bytes_total;
     char backup_slots[MAX_BACKUP_SLOTS][64];
-    int backup_slot_count, selected_slot;
+    int backup_slot_count, selected_slot, slot_error;
     int stock_backup_count;
 } UiState;
 

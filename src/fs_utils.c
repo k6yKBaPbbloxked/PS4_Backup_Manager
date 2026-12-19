@@ -88,6 +88,9 @@ int readable_info(const char *path, struct stat *info) {
 
 const char *error_name(int code) {
     switch (code) {
+        case EEXIST: return "EEXIST";
+        case EIO: return "EIO";
+        case ENAMETOOLONG: return "ENAMETOOLONG";
         case EPERM: return "EPERM";
         case EACCES: return "EACCES";
         case ENOENT: return "ENOENT";
@@ -287,6 +290,15 @@ static void preserve_existing_file(const char *dst) {
     rename(dst, bak_path);
 }
 
+// Do not truncate existing files, including a split part with a colliding name.
+static FILE *new_output(const char *path){
+    int fd=open(path,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW,0600);
+    if(fd<0)return NULL;
+    FILE *f=fdopen(fd,"wb");
+    if(!f){int saved=errno;close(fd);errno=saved;}
+    return f;
+}
+
 int copy_file_split_aware(const char *src, const char *dst, bool backup_existing,
                           uint64_t *global_done, uint64_t global_total) {
     int input = open(src,O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
@@ -326,7 +338,7 @@ int copy_file_split_aware(const char *src, const char *dst, bool backup_existing
         if (backup_existing) preserve_existing_file(current_dst);
     }
 
-    FILE *out = fopen(current_dst, "wb");
+    FILE *out = new_output(current_dst);
     if (!out) {
         log_msg("ERR: Cannot open dst %s (errno=%d)", current_dst, errno);
         free(buf);
@@ -355,7 +367,7 @@ int copy_file_split_aware(const char *src, const char *dst, bool backup_existing
             part_idx++;
             part_written = 0;
             snprintf(current_dst, sizeof(current_dst), "%s.part%03d", dst, part_idx);
-            out = fopen(current_dst, "wb");
+            out = new_output(current_dst);
             if (!out) {
                 log_msg("ERR: Cannot open split chunk %s (errno=%d)", current_dst, errno);
                 err = -1;

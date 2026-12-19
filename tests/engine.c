@@ -16,6 +16,7 @@ void ui_set_progress(const char *a,const char*b,uint64_t d,uint64_t t){}
 int unknown;
 int __real_statfs(const char*,struct statfs*);
 int __wrap_statfs(const char *p,struct statfs *s){
+ if(unknown==2){s->f_bsize=4096;s->f_bavail=0;errno=0;return 0;}
  if(unknown){errno=EPERM;return -1;}return __real_statfs(p,s);
 }
 static void put(const char *path,const char *data){
@@ -56,11 +57,54 @@ int main(void){
  o.confirm_small=true;assert(!backup_create(BACKUP_DIR,&o));unknown=0;
  char slots[8][64],f[1024];assert(scan_backups(BACKUP_DIR,slots,8)==1);
  snprintf(f,sizeof f,"%s/%s/user/app/CUSA00123/app.pkg",BACKUP_DIR,slots[0]);
- assert(!mkdir("usb",0700));assert(view_archive("",slots[0],false));
- put(f,"ABCDEF");assert(!view_archive("",slots[0],false));assert(transfer_slot("usb",slots[0],false));
- assert(!unlink(f));assert(!view_archive("",slots[0],false));assert(transfer_slot("usb",slots[0],false));
- put(f,"abcdef");assert(!transfer_slot("usb",slots[0],false));assert(view_archive("usb",slots[0],true));
- assert(transfer_slot("usb",slots[0],false));
+ // A same-name output is preserved even if a caller misses the collision.
+ put("existing","keep");
+ assert(copy_file_split_aware(f,"existing",false,NULL,0)<0 && get_file_size("existing")==4);
+ assert(!mkdir("usb",0700));assert(view_archive("",slots[0],false,false));
+ char msg[160];
+ put(f,"ABCDEF");assert(!view_archive("",slots[0],false,false));
+ assert(transfer_slot("usb",slots[0],false,false,false,msg)==TRANSFER_ERROR);
+ assert(!unlink(f));assert(!view_archive("",slots[0],false,false));
+ put(f,"abcdef");assert(view_archive("",slots[0],false,false));
+ assert(transfer_slot("usb",slots[0],false,false,false,msg)==TRANSFER_DONE);
+ assert(transfer_slot("usb",slots[0],false,false,false,msg)==TRANSFER_DUPLICATE);
+ assert(view_archive("usb",slots[0],true,false));
+ unknown=1;
+ assert(transfer_slot("usb",slots[0],true,false,false,msg)==TRANSFER_DUPLICATE);
+ put(f,"ABCDEF");
+ assert(transfer_slot("usb",slots[0],true,false,false,msg)==TRANSFER_ERROR);
+ FILE *check=fopen(f,"rb");assert(check && fgetc(check)=='A');fclose(check);
+ put(f,"abcdef");
+ assert(!mkdir(SECONDARY_ARCHIVE,0700));
+ if(geteuid()!=0){
+   assert(!chmod(BACKUP_DIR,0000) && !chmod(SECONDARY_ARCHIVE,0000));
+   assert(transfer_slot("usb",slots[0],true,false,false,msg)==TRANSFER_ERROR);
+   assert(strstr(msg,"EACCES") && strstr(msg,BACKUP_DIR));
+   assert(view_archive("usb",slots[0],true,true));
+   assert(transfer_slot("usb",slots[0],true,true,false,msg)==TRANSFER_ERROR);
+   assert(strstr(msg,"EACCES") && strstr(msg,SECONDARY_ARCHIVE));
+   assert(!chmod(BACKUP_DIR,0700) && !chmod(SECONDARY_ARCHIVE,0700));
+ }
+ assert(view_archive("usb",slots[0],true,true));
+ char alt[1024];snprintf(alt,sizeof alt,"%s/%s",SECONDARY_ARCHIVE,slots[0]);
+ assert(transfer_slot("usb",slots[0],true,false,false,msg)==TRANSFER_ERROR);
+ assert(transfer_slot("usb",slots[0],true,true,false,msg)==TRANSFER_CONFIRM && !path_exists(alt));
+ unknown=2;
+ assert(transfer_slot("usb",slots[0],true,true,true,msg)==TRANSFER_ERROR && !path_exists(alt));
+ unknown=1;
+ char source_file[512];snprintf(source_file,sizeof source_file,"usb/PS4/EXPORT/BACKUP/%s/user/app/CUSA00123/app.pkg",slots[0]);
+ put(source_file,"ABCDEF");
+ assert(transfer_slot("usb",slots[0],true,true,true,msg)==TRANSFER_ERROR && !path_exists(alt));
+ put(source_file,"abcdef");
+ assert(transfer_slot("usb",slots[0],true,true,true,msg)==TRANSFER_DONE);
+ unknown=0;
+ assert(view_archive("",slots[0],false,true));
+ assert(transfer_slot("usb",slots[0],false,true,false,msg)==TRANSFER_DUPLICATE);
+ assert(view_archive("usb",slots[0],true,true));
+ char m[1100];snprintf(m,sizeof m,"%s/manifest.json",alt);
+ assert(!unlink(m));
+ assert(transfer_slot("usb",slots[0],true,true,false,msg)==TRANSFER_ERROR && !path_exists(m));
+ puts("PASS: same-console USB round trip, duplicate, conflict, EACCES, alternate folder, changed source, unknown vs zero space, incomplete folder");
  assert(!unlink("user/app/CUSA00123/app.pkg"));assert(backup_create(BACKUP_DIR,&o)<0);
  assert(!mkdir_p("user/home/01/savedata_meta/CUSA00123",0700));put("user/home/01/savedata_meta/CUSA00123/icon","meta");
  o=backup_options(CATEGORY(SAVES));assert(backup_create(BACKUP_DIR,&o)<0);
@@ -73,6 +117,11 @@ int main(void){
  FILE *big=fopen("user/addcont/CUSA00123/item/content","wb");assert(big);
  assert(!ftruncate(fileno(big),9000000));assert(!fclose(big));
  assert(!backup_create(BACKUP_DIR,&o));
+ assert(scan_backups(BACKUP_DIR,slots,8)==4);
+ assert(view_archive("",slots[0],false,false));
+ assert(transfer_slot("usb",slots[0],false,false,false,msg)==TRANSFER_DONE);
+ assert(view_archive("usb",slots[0],true,false));
+ assert(transfer_slot("usb",slots[0],true,false,false,msg)==TRANSFER_DUPLICATE);
  assert(!mkdir_p("usb/PS4/EXPORT/BACKUP/20000101_0101_00",0700));
  assert(!mkdir_p("usb/PS4/EXPORT/BACKUP/201503180030_00",0700));
  put("usb/PS4/EXPORT/BACKUP/201503180030_00/archive.dat","SCECAF");
@@ -88,8 +137,8 @@ int main(void){
  assert(!stock_inspect("usb/PS4/EXPORT/BACKUP/20000101_0101_00",&stock));
  put("usb/PS4/EXPORT/BACKUP/20000101_0101_00/manifest.json","{\n  \"format\": \"PS4_NON_DESTRUCTIVE_BACKUP_V2\",\n  \"titles\": []\n}\n");
  put("usb/PS4/EXPORT/BACKUP/20000101_0101_00/test","old format");
- assert(view_archive("usb","20000101_0101_00",true) && view.legacy);
- assert(!transfer_slot("usb","20000101_0101_00",true));
+ assert(view_archive("usb","20000101_0101_00",true,false) && view.legacy);
+ assert(transfer_slot("usb","20000101_0101_00",true,false,false,msg)==TRANSFER_DONE);
  discover_imports();assert(!imports.error && !imports.count && !path_exists(IMPORT_ROOT));
  assert(!mkdir_p("usb_import0/PS4IMPORT/user/app/CUSA00444",0700));
  put("usb_import0/PS4IMPORT/user/app/CUSA00444/app.pkg","usb game");
@@ -126,7 +175,7 @@ int main(void){
  assert(list_items(DLC)==1); // The theme must not appear as ordinary DLC.
  o=backup_options(CATEGORY(THEMES)|CATEGORY(DLC));assert(!backup_create(BACKUP_DIR,&o));
  assert(scan_backups(BACKUP_DIR,slots,8)==7);
- assert(view_archive("",slots[0],false));
+ assert(view_archive("",slots[0],false,false));
  char settings[512];snprintf(settings,sizeof settings,"%s/settings",user_source());
  assert(!mkdir_p(settings,0700));strcat(settings,"/system.eap");put(settings,"settings");
  assert(list_items(PREFERENCES)==1 && apply_items()==1);
@@ -137,12 +186,14 @@ int main(void){
  assert(explorer.picked>0);
  o=backup_options(CATEGORY(EXTRA));assert(!backup_create(BACKUP_DIR,&o));
  assert(scan_backups(BACKUP_DIR,slots,8)==8);
- assert(view_archive("",slots[0],false));
+ assert(view_archive("",slots[0],false,false));
+ assert(transfer_slot("usb",slots[0],false,false,false,msg)==TRANSFER_DONE);
+ assert(view_archive("usb",slots[0],true,false));
  assert(view.duplicate>=2 && view.conflict==0);
  put("disk/tree/sub/value","changed");
- assert(view_archive("",slots[0],false) && view.conflict>=1);
+ assert(view_archive("usb",slots[0],true,false) && view.conflict>=1);
  assert(!unlink("disk/tree/sub/value"));
- assert(view_archive("",slots[0],false) && view.missing>=1);
+ assert(view_archive("usb",slots[0],true,false) && view.missing>=1);
  put("disk/tree/sub/value","backup");
  assert(prepare_storage_at("direct/PS4/EXPORT/BACKUP"));
  o=backup_options(CATEGORY(EXTRA));

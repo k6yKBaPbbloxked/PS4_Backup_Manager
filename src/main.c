@@ -114,9 +114,11 @@ static uint32_t keyboard_poll(unsigned ticks) {
 static void list_slots(UiState *state) {
     state->selected_slot = 0;
     state->stock_backup_count=state->menu_index==IMPORT_USB?stock_backup_count(state->usb_path):0;
+    errno=0;
     state->backup_slot_count = state->menu_index == IMPORT_USB
         ? usb_slots(state->usb_path, state->backup_slots, MAX_BACKUP_SLOTS)
-        : state->usb_backup ? 0 : scan_backups(BACKUP_DIR, state->backup_slots, MAX_BACKUP_SLOTS);
+        : scan_backups(local_archive(state->secondary_archive), state->backup_slots, MAX_BACKUP_SLOTS);
+    state->slot_error=errno;
 }
 
 static bool refresh_usb(UiState *state) {
@@ -133,12 +135,13 @@ static bool refresh_usb(UiState *state) {
 
 static void scan_drive(UiState *state);
 static void select_usb(UiState *state,int step) {
-    if(!state->usb_count){snprintf(state->status,sizeof state->status,"USB не найден: подключите накопитель и нажмите △ / F5");return;}
+    if(!state->usb_count){list_slots(state);snprintf(state->status,sizeof state->status,"USB не найден: подключите накопитель и нажмите △ / F5");return;}
     state->selected_usb=(state->selected_usb+state->usb_count+step)%state->usb_count;
     snprintf(state->usb_path,sizeof state->usb_path,"%s",state->usb_mounts[state->selected_usb]);
     state->preview_ok=false;
-    list_slots(state);
+    state->status[0]=0;
     if(!state->writable || state->usb_backup)scan_drive(state);
+    else list_slots(state);
     log_msg("USB выбран: %s (%d/%d)",state->usb_path,state->selected_usb+1,state->usb_count);
 }
 
@@ -168,6 +171,7 @@ static void scan_drive(UiState *state) {
     }
     list_slots(state);
     state->disk_free_bytes = get_free_space(state->backup_store);
+    state->review_space_unknown=errno!=0;
 }
 
 static void refresh(UiState *state) {
@@ -177,7 +181,7 @@ static void refresh(UiState *state) {
     scan_drive(state);
     if (state->usb_path[0]) log_msg("USB: %s", state->usb_path);
     if (state->writable) log_msg("%s: запись и размер 1 Б проверены",state->backup_store);
-    if (state->writable && !state->disk_free_bytes) log_msg("statfs: свободное место не подтверждено");
+    if(state->writable && !state->disk_free_bytes)log_msg("%s",state->review_space_unknown?"statfs: свободное место неизвестно":"Диск заполнен");
     state->db_readable = can_read_db();
     const char *msg = state->db_readable ? "app.db: чтение доступно" : "app.db: чтение не подтверждено";
     log_msg("%s", msg);
@@ -192,6 +196,12 @@ static void run_backup(UiState *state, bool only, bool confirmed) {
     state->result_open=false;
     state->partial=false;
     scan_drive(state);
+    if(state->writable && strcmp(state->reviewed_store,state->backup_store)){
+        snprintf(state->status,sizeof state->status,"Назначение изменилось. Повторите предпросмотр");
+        state->failed=true;
+        state->result_open=true;
+        return;
+    }
     if (!state->writable) {
         state->failed = true;
         state->result_open = true;
@@ -236,14 +246,16 @@ static void transfer(UiState *state) {
     state->status[0] = 0;
     ui_set_progress(NULL, "Проверка архива и свободного места", 0, 0);
     log_msg("%s: %s", importing ? "С USB на PS4" : "С PS4 на USB", name);
-    const char *error = transfer_slot(state->usb_path, name, importing);
-    state->busy = false;
-    state->failed = error != NULL;
-    snprintf(state->status, sizeof(state->status), "%s", error ? error :
-             (importing ? "Архив скопирован на PS4" : "Архив скопирован на USB"));
-    state->disk_free_bytes = get_free_space(BACKUP_DIR);
-    log_msg("%s", state->status);
-    notify_ps4("%s", state->status);
+    enum TransferResult result=transfer_slot(state->usb_path,name,importing,state->secondary_archive,
+                                            state->transfer_confirm,state->status);
+    state->busy=false;
+    state->failed=result==TRANSFER_ERROR;
+    state->transfer_confirm=result==TRANSFER_CONFIRM;
+    state->preview=state->transfer_confirm;
+    log_msg("%s",state->status);
+    if(state->transfer_confirm)return;
+    state->disk_free_bytes=get_free_space(state->backup_store);
+    notify_ps4("%s",state->status);
 }
 
 static void review_categories(UiState *state){
@@ -252,7 +264,8 @@ static void review_categories(UiState *state){
         return;
     }
     scan_drive(state);
-    if(!state->writable)return;
+    if(!state->writable){state->reviewing=false;return;}
+    snprintf(state->reviewed_store,sizeof state->reviewed_store,"%s",state->backup_store);
     log_init(state->backup_store);
     log_msg("Предпросмотр: маска %u, отмечено путей %d",state->mask,explorer.picked);
     view_begin();
@@ -502,15 +515,19 @@ static void handle_input(UiState *state, uint32_t buttons) {
     if(state->preview){
         if(buttons & ORBIS_PAD_BUTTON_CIRCLE){
             state->preview=false;
+            if(state->transfer_confirm)state->status[0]=0;
+            state->transfer_confirm=false;
             if(state->archived && !state->preview_ok) list_slots(state);
         }
         else if(buttons & (ORBIS_PAD_BUTTON_CROSS|ORBIS_PAD_BUTTON_OPTIONS)){
+            if(state->transfer_confirm && !(buttons & ORBIS_PAD_BUTTON_OPTIONS))return;
             if(!state->archived || (state->preview_ok && !state->usb_path[0])) state->preview=false;
             else if(state->preview_ok && state->usb_path[0] && !strcmp(state->usb_path,state->preview_usb)){
                 state->preview=false;
                 transfer(state);
             }else{
                 state->preview=false;
+                state->transfer_confirm=false;
                 list_slots(state);
                 snprintf(state->status,sizeof state->status,"Проверьте накопитель и откройте копию повторно");
             }
@@ -571,6 +588,16 @@ static void handle_input(UiState *state, uint32_t buttons) {
                            "Штатная копия не найдена: %s (%d)",error_name(errno),errno);
         }else browse_key(buttons);
         if(!explorer.open && !state->stock_preview)state->stock_browse=false;
+        ui_render();return;
+    }
+    if(!state->choosing && !explorer.open && (state->menu_index==ARCHIVE || state->menu_index==IMPORT_USB) &&
+       (buttons & ORBIS_PAD_BUTTON_OPTIONS)){
+        state->secondary_archive=!state->secondary_archive;
+        state->failed=false;
+        state->preview_ok=false;
+        list_slots(state);
+        snprintf(state->status,sizeof state->status,"Локальный архив %s. Перенос не применяет игры и сохранения",
+                 local_archive(state->secondary_archive));
         ui_render();return;
     }
     if(!state->choosing && !explorer.open && state->menu_index==IMPORT_USB &&
@@ -688,6 +715,8 @@ static void handle_input(UiState *state, uint32_t buttons) {
         refresh(state);
     } else if (buttons & (ORBIS_PAD_BUTTON_UP | ORBIS_PAD_BUTTON_DOWN)) {
         int step = (buttons & ORBIS_PAD_BUTTON_UP) ? -1 : 1;
+        state->status[0]=0;
+        state->failed=false;
         state->menu_index = (state->menu_index + MAX_MENU_ITEMS + step) % MAX_MENU_ITEMS;
         state->update_confirm=false;
         list_slots(state);
@@ -715,8 +744,10 @@ static void handle_input(UiState *state, uint32_t buttons) {
             state->busy=true;
             ui_set_progress(NULL,"Проверка архива и SHA-256",0,0);
             state->archived=true;
+            state->transfer_confirm=false;
+            state->status[0]=0;
             snprintf(state->preview_usb,sizeof state->preview_usb,"%s",state->usb_path);
-            state->preview_ok=view_archive(state->usb_path,state->backup_slots[state->selected_slot],state->menu_index==IMPORT_USB);
+            state->preview_ok=view_archive(state->usb_path,state->backup_slots[state->selected_slot],state->menu_index==IMPORT_USB,state->secondary_archive);
             state->busy=false;
             state->preview=true;
         }
@@ -727,11 +758,11 @@ static void handle_input(UiState *state, uint32_t buttons) {
 
 int main(void) {
     if (!ui_init()) {
-        notify_ps4("PS4 Custom Backup 01.33: VideoOut initialization failed");
+        notify_ps4("PS4 Custom Backup 01.34: VideoOut initialization failed");
         return 1;
     }
     UiState *state = ui_get_state();
-    log_msg("Интерфейс запущен: 01.33");
+    log_msg("Интерфейс запущен: 01.34");
     /* Run before UserService, Pad and source scanning. UI is ready for diagnostics. */
     ui_render();
     int trust_result = update_trust_prepare();
@@ -795,7 +826,10 @@ int main(void) {
         if(key){ state->keyboard=true; handle_input(state,key); }
         if (++ticks % 180 == 0) {
             if (refresh_usb(state)) {
-                if(state->preview && state->archived) state->preview_ok=false;
+                if(state->preview && state->archived){
+                    state->preview_ok=false;
+                    state->transfer_confirm=false;
+                }
                 if(state->usb_backup || !state->writable)scan_drive(state);
                 else if ((state->menu_index == ARCHIVE || state->menu_index==IMPORT_USB) && !state->preview) list_slots(state);
                 if (!state->result_open) state->status[0] = 0;
