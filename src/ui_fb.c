@@ -187,7 +187,7 @@ static void drive_symbol(int x, int y) {
 static void menu(void) {
     const char *names[] = {"Создать копию", "Проводник", "Телефон MTP", "С PS4 на USB", "С USB на PS4", "Журнал", "Обновление"};
     const char *details[] = {"Выбрать категории данных",
-                             "Добавить файлы и папки", "Передать файлы по USB с Android", "Скопировать архив на флешку", "Добавить в локальный архив", "Последние события и ошибки", "Найти PKG в /data/pkg и /data/nexHEN/pkgs"};
+                             "Добавить файлы и папки", "Передать файлы по USB с Android", "Скопировать архив на флешку", "Перенести архив без установки", "Последние события и ошибки", "Проверить версию на GitHub"};
     for (int i=0;i<MAX_MENU_ITEMS;++i){
         int y = 292+i*90;
         bool selected = i == state.menu_index;
@@ -244,6 +244,10 @@ static void panel(void) {
             label(970,410+40*i,1770,0,i==rows-1 ? AQUA : ICE,history[i]);
         return;
     }
+    if(state.menu_index==ARCHIVE || state.menu_index==IMPORT_USB){
+        snprintf(text,sizeof text,"PS4   %s     OPTIONS / F9   Сменить папку",local_archive(state.secondary_archive));
+        label(957,321,1800,0,AQUA,text);
+    }
     if ((state.menu_index == ARCHIVE || state.menu_index == IMPORT_USB) && state.backup_slot_count) {
         int n = state.selected_slot;
         snprintf(text,sizeof(text),"Копия %d из %d",n+1,state.backup_slot_count);
@@ -252,17 +256,29 @@ static void panel(void) {
         label(987,619,1790,0,ICE,state.menu_index==IMPORT_USB?
               "L1 / R1 USB    Влево / вправо Копия    □ / F2 Штатный .dat":
               "L1 / R1 USB    Влево / вправо Копия    X / Enter Просмотр");
-        snprintf(text,sizeof(text),"%s%s",state.menu_index == IMPORT_USB ? "На PS4: " : "На USB: ",
-                 state.menu_index == IMPORT_USB ? "/data/PS4BACKUP/" : "/PS4/EXPORT/BACKUP/");
+        snprintf(text,sizeof text,"%s",state.menu_index==IMPORT_USB?
+                 "Перенос архива. Игры и сохранения не применяются":"На USB в /PS4/EXPORT/BACKUP/");
         label(987,690,1790,0,AQUA,text);
         snprintf(text,sizeof text,"USB %d/%d: %s",state.usb_count?state.selected_usb+1:0,state.usb_count,
                  state.usb_path[0]?state.usb_path:"Подключите USB");
         label(987,742,1790,0,WHITE,text);
         return;
     }
+    if(state.menu_index==ARCHIVE){
+        if(state.slot_error)snprintf(text,sizeof text,"Открытие папки PS4   %s (%d)",error_name(state.slot_error),state.slot_error);
+        else snprintf(text,sizeof text,"В папке нет готовых копий");
+        label(985,512,1800,1,WHITE,text);
+        snprintf(text,sizeof text,"USB %d/%d   %s",state.usb_count?state.selected_usb+1:0,state.usb_count,state.usb_path);
+        label(985,625,1800,0,ICE,text);
+        label(985,704,1800,0,ICE,"L1 / R1  Сменить USB     Треугольник / F5  Обновить");
+        return;
+    }
     drive_symbol(1370,442);
     if (state.menu_index == IMPORT_USB) {
-        label(1110,640,1800,2,WHITE,state.usb_path[0] ? "Нет копий менеджера на USB" : "Подключите USB");
+        if(state.usb_path[0] && state.slot_error){
+            snprintf(text,sizeof text,"Чтение папки USB   %s (%d)",error_name(state.slot_error),state.slot_error);
+            label(1020,640,1800,1,WHITE,text);
+        }else label(1020,640,1800,1,WHITE,state.usb_path[0] ? "Нет копий менеджера на USB" : "Подключите USB");
         if(state.stock_backup_count){
             snprintf(text,sizeof text,"Штатных копий PS4: %d (archive.dat)",state.stock_backup_count);
             label(1100,600,1800,0,AQUA,text);
@@ -274,7 +290,7 @@ static void panel(void) {
         return;
     }
     const char *title = !connected ? "Проверьте доступ" :
-        state.menu_index == ARCHIVE ? "Архив пуст" : "Локальный диск";
+        state.usb_backup ? "Запись на USB" : "Локальный диск";
     int length = 0;
     const unsigned char *cursor = (const unsigned char *)title;
     while (*cursor) length += glyphs[2][next_glyph(&cursor)].advance;
@@ -283,7 +299,7 @@ static void panel(void) {
         label(1138,704,1800,0,ICE,"Проверка /data/PS4BACKUP/");
         label(1199,748,1800,0,ICE,"Квадрат  /  Журнал");
     } else {
-        snprintf(text,sizeof(text),"/data/PS4BACKUP/     Копий: %d",state.backup_slot_count);
+        snprintf(text,sizeof text,"%s",state.backup_store);
         label(1120,704,1800,0,ICE,text);
         if (state.disk_free_bytes) {
             snprintf(text,sizeof(text),"Свободно %.1f ГБ", state.disk_free_bytes/1073741824.0);
@@ -310,6 +326,12 @@ static void footer(void) {
     }
     if (state.busy) {
         label(117,997,1790,0,WHITE,"Не выключайте консоль во время копирования");
+        return;
+    }
+    if(state.menu_index==ARCHIVE || state.menu_index==IMPORT_USB){
+        label(116,997,1800,0,WHITE,state.menu_index==IMPORT_USB?
+              "X / Enter  Просмотр    OPTIONS / F9  Папка PS4    F2 / Квадрат  .dat    F5  Обновить    Круг / Esc  Назад":
+              "X / Enter  Просмотр    OPTIONS / F9  Папка PS4    F2 / Квадрат  Журнал    F5  Обновить    Круг / Esc  Назад");
         return;
     }
     if(state.keyboard){
@@ -512,9 +534,19 @@ static void draw_preview(void){
     }
     if(state.archived && view.legacy) hint="Архив V2 без исходной SHA-256. Полнота данных неизвестна";
     if(!state.preview_ok) hint="Сбой проверки архива. Перенос недоступен";
+    if(state.transfer_confirm){
+        label(116,926,1790,0,0xffffda9f,state.status);
+        label(116,997,1790,0,WHITE,"Диск может заполниться. OPTIONS / F9  Продолжить     Круг / Esc  Отмена");
+        return;
+    }
     label(116,926,1790,0,AQUA,hint);
-    const char *action=state.archived?(state.menu_index==IMPORT_USB?"Скопировать архив на PS4":"Скопировать архив на USB"):"К сводке";
-    if(state.archived && !state.usb_path[0]) action="Закрыть";
+    const char *action="К сводке";
+    char destination[160];
+    if(state.archived){
+        snprintf(destination,sizeof destination,"Копировать в %s",state.menu_index==IMPORT_USB?
+                 local_archive(state.secondary_archive):state.usb_path);
+        action=state.usb_path[0]?destination:"Закрыть";
+    }
     snprintf(buf,sizeof buf,"%s  %s     /     Вверх и вниз  Выбор     /     Влево и вправо  Страницы     /     %s  Назад",
              state.keyboard?"Enter":"X",state.preview_ok?action:"Закрыть",state.keyboard?"Esc":"Круг");
     label(116,997,1790,0,WHITE,buf);
@@ -716,7 +748,7 @@ static void compose(void) {
     memcpy(screen,backdrop,sizeof(screen));
     layers(143,102,AQUA);
     label(200,114,965,1,WHITE,"PS4 Custom Backup");
-    label(542,112,800,0,ICE,"01.33");
+    label(542,112,800,0,ICE,"01.34");
     if (state.active_user_name[0]) label(1020,112,1430,0,ICE,state.active_user_name);
     bool connected = state.usb_path[0] != 0;
     dot(1517,103,7,connected ? 0xff5dffd7 : 0xffffcd83);
@@ -757,7 +789,7 @@ static void compose(void) {
         label(176,524,1740,1,WHITE,state.status);
         label(176,634,1740,0,ICE,state.failed ?
               "Проверьте журнал. Выберите отдельный файл в проводнике." :
-              state.partial ? "Не все файлы доступны. Подробности в журнале." : "Для переноса на флешку откройте С PS4 на USB.");
+              state.partial ? "Не все файлы доступны. Подробности в журнале." : state.usb_backup?"Копия уже на USB. Проверьте её в меню С USB на PS4.":"Для переноса на флешку откройте С PS4 на USB.");
         label(176,711,1740,0,ICE,state.backup_store[0]?state.backup_store:BACKUP_DIR);
         box(116,936,1688,1,ICE,112);
         label(116,997,1790,0,WHITE,state.keyboard ? "Enter  Продолжить      /      Esc  Назад      /      F2  Журнал" : "X  Продолжить       /       Круг  Назад       /       Квадрат  Журнал");
@@ -767,7 +799,7 @@ static void compose(void) {
     label(114,245,1790,3,WHITE,"Резервное копирование");
     menu();
     panel();
-    if(state.menu_index==UPDATE) label(116,915,1788,0,AQUA,state.update_confirm?"PKG проверен. OPTIONS / F9 — установить; Круг — отменить":"X / Enter — загрузить релиз GitHub и проверить SHA-256");
+    if(state.menu_index==UPDATE && !state.status[0]) label(116,915,1788,0,AQUA,state.update_confirm?"PKG проверен. OPTIONS / F9 — установить; Круг — отменить":"X / Enter — загрузить релиз GitHub и проверить SHA-256");
     else if (state.pad_missing && !state.keyboard && !state.status[0]) label(116,915,1788,0,0xffffd6a0,"Используйте клавиатуру или DualShock 4");
     else if (state.status[0]) label(116,915,1788,0,state.failed ? 0xffffd6a0 : AQUA,state.status);
     else if (!state.busy && state.menu_index == CREATE) {

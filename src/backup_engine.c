@@ -48,7 +48,12 @@ bool detect_active_ps4_user(char *out_uid, size_t uid_len, char *out_name, size_
 }
 
 Preview view;
+static char reviewed_hash[65];
+static unsigned char reviewed_manifest[32];
+static bool reviewed_secondary, reviewed_import;
+const char *local_archive(bool secondary){return secondary ? SECONDARY_ARCHIVE : BACKUP_DIR;}
 void view_begin(void){
+    reviewed_hash[0]=0;
     view.count=0;view.total=0;view.bytes=0;view.active=true;view.root[0]=0;
 }
 void view_add(const char *prefix,const char *suffix,uint64_t size){
@@ -82,7 +87,11 @@ int scan_backups(const char *store, char slots[][64], int max_slots) {
     char check_path[1024];
     struct stat st;
 
-    while (max_slots > 0 && (entry = readdir(dir)) != NULL) {
+    int scan_error=0;
+    while(max_slots>0){
+        errno=0;
+        entry=readdir(dir);
+        if(!entry){scan_error=errno;break;}
         if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0)
             continue;
 
@@ -101,6 +110,7 @@ int scan_backups(const char *store, char slots[][64], int max_slots) {
     }
 
     closedir(dir);
+    errno=scan_error;
     return count;
 }
 
@@ -216,6 +226,8 @@ bool choose_source(const char *path){
     char candidate[256], child[320];
     size_t n=strlen(path);
     if(n>=sizeof candidate-6 || strstr(path,"/../") || (n>=3 && !strcmp(path+n-3,"/.."))) return false;
+    if(!strncmp(path,SECONDARY_ARCHIVE,strlen(SECONDARY_ARCHIVE)) &&
+       (!path[strlen(SECONDARY_ARCHIVE)] || path[strlen(SECONDARY_ARCHIVE)]=='/'))return false;
     if(!strncmp(path,BACKUP_DIR,strlen(BACKUP_DIR)) &&
        (!path[strlen(BACKUP_DIR)] || path[strlen(BACKUP_DIR)]=='/')) return false;
     strcpy(candidate,path);
@@ -954,7 +966,10 @@ int backup_create(const char *store,const BackupOptions *opts){
 // Never create the mount point itself. Check each component without following links.
 static bool directory(const char *path) {
     struct stat s;
-    return !readable_info(path, &s) && S_ISDIR(s.st_mode);
+    if(readable_info(path,&s))return false;
+    if(S_ISDIR(s.st_mode))return true;
+    errno=ENOTDIR;
+    return false;
 }
 
 static bool usb_base(const char *usb, char path[128], bool create) {
@@ -963,8 +978,8 @@ static bool usb_base(const char *usb, char path[128], bool create) {
     const char *parts[] = {"/PS4", "/EXPORT", "/BACKUP"};
     for (int i=0; i<3; ++i) {
         strcat(path, parts[i]);
-        if (create && mkdir(path, 0700) && errno != EEXIST) return false;
-        if (!directory(path)) return false;
+        if(directory(path))continue;
+        if(!create || errno!=ENOENT || (mkdir(path,0700) && errno!=EEXIST) || !directory(path))return false;
     }
     return true;
 }
@@ -1108,16 +1123,17 @@ static bool walk_slot(const char *src, const char *dst, unsigned depth,
     return ok;
 }
 
-static bool hash_tree(const char *root,char actual[65]){
+static bool hash_size(const char *root,char actual[65],uint64_t *size){
     uint64_t bytes=0;
     tree_start(root);
     bool ok=walk_slot(root,NULL,0,&bytes,0) && tree_end(actual);
     tree_reset();
+    if(ok && size)*size=bytes;
     return ok;
 }
 static bool verify_tree(const char *root,const char *expected){
     char actual[65];
-    return hash_tree(root,actual) && !strcmp(actual,expected);
+    return hash_size(root,actual,NULL) && !strcmp(actual,expected);
 }
 // Accept only the fixed header emitted by this writer. Old V2 archives
 // can be viewed but cannot be certified against a missing baseline.
@@ -1146,52 +1162,124 @@ static int read_digest(const char *root,char hash[65]){
     return version;
 }
 
-const char *transfer_slot(const char *usb, const char *name, bool importing) {
-    char base[128], src[1024], dst[1024], manifest[1024], temp[1024], final[1024];
-    if (!slot_name_ok(name) || !usb_base(usb, base, !importing))
-        return "Проверьте USB и нажмите треугольник";
-    if (importing && !directory(BACKUP_DIR) && mkdir_p(BACKUP_DIR,0700)) return "Не удалось создать локальный архив";
-    if (!directory(BACKUP_DIR)) return "Локальный архив недоступен";
-    const char *target = importing ? BACKUP_DIR : base;
-    if (!join_path(src, importing ? base : BACKUP_DIR, name) || !directory(src) ||
-        !join_path(dst, target, name) || !join_path(manifest, src, "manifest.json") ||
-        !join_path(temp, dst, ".manifest.tmp") || !join_path(final, dst, "manifest.json"))
-        return "Папка копии недоступна";
+static bool manifest_hash(const char *file,unsigned char hash[32],uint64_t *size){
     struct stat st;
-    if (!readable_info(dst, &st)) return "Папка уже существует. Перезапись отменена";
-    if (errno != ENOENT || readable_info(manifest, &st) || !S_ISREG(st.st_mode) ||
-        st.st_size <= 0 || st.st_size > 16777216) return "Проверьте manifest.json";
-    char expected[65];
-    int version=read_digest(src,expected);
-    if(!version)return "Неизвестный формат архива";
-    if(version==2 ? !hash_tree(src,expected) : !verify_tree(src,expected))return "Ошибка SHA-256 исходной копии";
-    uint64_t total = st.st_size, done = 0;
-    if (!walk_slot(src, NULL, 0, &total, 0) || total == (uint64_t)st.st_size)
-        return "Пустая копия или ошибка чтения";
-    uint64_t space = get_free_space(target), reserve = importing ? 1073741824ULL : 0;
-    if (space <= reserve || total > space - reserve) return "Недостаточно места или объём неизвестен";
-    if (mkdir(dst, 0700)) return "Не удалось создать папку назначения";
-    if (!walk_slot(src, dst, 0, &done, total)) return "Перенос прерван. Архив не завершён";
-    if (!verify_tree(dst,expected))return "Ошибка SHA-256 после переноса";
-    if (!readable_info(temp, &st) || errno != ENOENT ||
-        !readable_info(final, &st) || errno != ENOENT ||
-        copy_file_split_aware(manifest, temp, false, &done, total) ||
-        done != total || rename(temp, final))
-        return "Перенос прерван. Проверьте неполную папку";
-    return NULL;
+    if(readable_info(file,&st) || !S_ISREG(st.st_mode) || st.st_size<=0 || st.st_size>16777216)return false;
+    FILE *f=fopen(file,"rb");
+    if(!f)return false;
+    unsigned char buf[8192];
+    Sha256 sha;sha_init(&sha);
+    size_t n;
+    while((n=fread(buf,1,sizeof buf,f))>0){
+        sha_add(&sha,buf,n);
+        if(sha.len>(uint64_t)st.st_size)break;
+    }
+    bool ok=!ferror(f) && sha.len==(uint64_t)st.st_size;
+    if(fclose(f) || !ok)return false;
+    if(size)*size=sha.len;
+    sha_end(&sha,hash);
+    return true;
+}
+
+static enum TransferResult transfer_error(char *message,const char *reason){
+    snprintf(message,160,"%s",reason);
+    return TRANSFER_ERROR;
+}
+static enum TransferResult storage_error(char *message,const char *path,const char *op,int code){
+    snprintf(message,160,"%s (%d) / %s / %s",error_name(code),code,op,path);
+    log_msg("%s (%d) / %s / %s",error_name(code),code,op,path);
+    return TRANSFER_ERROR;
+}
+
+enum TransferResult transfer_slot(const char *usb,const char *name,bool importing,
+                                  bool secondary,bool confirmed,char message[160]){
+    char base[128],src[1024],dst[1024],manifest[1024],temp[1024],final[1024];
+    const char *local=local_archive(secondary);
+    if(!slot_name_ok(name) || !usb[0] || strlen(usb)>=64)
+        return transfer_error(message,"Проверьте USB и откройте архив заново");
+    if(!usb_base(usb,base,!importing))return storage_error(message,usb,"USB",errno);
+    const char *target=importing?local:base;
+    if(!join_path(src,importing?base:local,name) || !join_path(dst,target,name) ||
+       !join_path(manifest,src,"manifest.json") || !join_path(temp,dst,".manifest.tmp") ||
+       !join_path(final,dst,"manifest.json"))
+        return transfer_error(message,"Слишком длинный путь архива");
+    if(!reviewed_hash[0] || reviewed_secondary!=secondary || reviewed_import!=importing ||
+       strcmp(view.root,src) || !directory(src))
+        return transfer_error(message,"Источник изменился. Откройте архив заново");
+
+    // Never create a missing mount or redirect an import back to USB.
+    struct stat st;
+    if(readable_info(target,&st)){
+        if(errno!=ENOENT || !importing)return storage_error(message,target,"open",errno);
+        if(mkdir(target,0700))return storage_error(message,target,"mkdir",errno);
+        if(readable_info(target,&st))return storage_error(message,target,"open",errno);
+    }
+    if(!S_ISDIR(st.st_mode))return storage_error(message,target,"open",ENOTDIR);
+    bool exists=!readable_info(dst,&st);
+    if(!exists && errno!=ENOENT)return storage_error(message,dst,"open",errno);
+    uint64_t meta,bytes,done=0;
+    unsigned char fingerprint[32];
+    if(!manifest_hash(manifest,fingerprint,&meta) || memcmp(fingerprint,reviewed_manifest,32))
+        return transfer_error(message,"manifest.json изменён или недоступен. Повторите просмотр");
+    if(!exists){
+        int error=probe_write(target);
+        if(error)return storage_error(message,target,"write",error);
+        if(view.bytes>UINT64_MAX-meta)return transfer_error(message,"Слишком большой архив");
+        uint64_t space=get_free_space(target),reserve=importing?1073741824ULL:0;
+        int space_error=errno;
+        if(space_error){
+            log_msg("statfs %s (%d) %s",error_name(space_error),space_error,target);
+            if(!confirmed){
+                snprintf(message,160,"Место неизвестно. Для переноса нужно %.2f МБ",(view.bytes+meta)/1048576.0);
+                return TRANSFER_CONFIRM;
+            }
+        }else if(space<=reserve || view.bytes+meta>space-reserve){
+            snprintf(message,160,"Мало места. Нужно %.2f МБ с резервом, свободно %.2f МБ",
+                     (view.bytes+meta)/1048576.0+reserve/1048576.0,space/1048576.0);
+            return TRANSFER_ERROR;
+        }
+    }
+    char actual[65];
+    if(!hash_size(src,actual,&bytes) || bytes!=view.bytes || strcmp(actual,reviewed_hash))
+        return transfer_error(message,"Ошибка SHA-256 или архив изменился после просмотра");
+    if(exists){
+        if(!S_ISDIR(st.st_mode) || !manifest_hash(final,fingerprint,NULL))
+            return transfer_error(message,"Имя занято или копия неполная. Перезапись отменена");
+        if(memcmp(fingerprint,reviewed_manifest,32) || !verify_tree(dst,reviewed_hash))
+            return transfer_error(message,"Имя совпало, содержимое отличается или повреждено. Запись отменена");
+        snprintf(message,160,"Архив уже есть %s. Файлы совпадают, перенос пропущен",importing?"на PS4":"на USB");
+        return TRANSFER_DUPLICATE;
+    }
+    uint64_t total=meta+bytes;
+    if(mkdir(dst,0700))return storage_error(message,dst,"mkdir",errno);
+    if(!walk_slot(src,dst,0,&done,total) || done!=bytes){
+        log_msg("Неполная папка %s",dst);
+        return transfer_error(message,"Перенос прерван. Папка неполная, оригинал сохранён");
+    }
+    if(!verify_tree(dst,reviewed_hash))
+        return transfer_error(message,"Ошибка SHA-256 после переноса. Копия не завершена");
+    if(!readable_info(temp,&st) || errno!=ENOENT ||
+       copy_file_split_aware(manifest,temp,false,&done,total) || done!=total ||
+       !manifest_hash(temp,fingerprint,NULL) || memcmp(fingerprint,reviewed_manifest,32) ||
+       !readable_info(final,&st) || errno!=ENOENT || rename(temp,final))
+        return transfer_error(message,"Сбой записи manifest.json. Копия не завершена");
+    snprintf(message,160,"Архив скопирован в %s. Данные системы не изменены",target);
+    return TRANSFER_DONE;
 }
 
 // Read-only restore preflight. Compare bytes, not only names or file sizes.
 // A split archive part and a truncated preview remain unknown.
-static bool equal_files(const char *a,const char *b,uint64_t size){
+static int equal_files(const char *a,const char *b,uint64_t size){
     FILE *left=fopen(a,"rb"),*right=fopen(b,"rb");
-    if(!left || !right){if(left)fclose(left);if(right)fclose(right);return false;}
-    unsigned char x[65536],y[65536]; bool same=true;
+    if(!left || !right){if(left)fclose(left);if(right)fclose(right);return -1;}
+    static unsigned char x[65536],y[65536]; int same=1;
     while(size){size_t n=size>sizeof x?sizeof x:(size_t)size;
-        if(fread(x,1,n,left)!=n || fread(y,1,n,right)!=n || memcmp(x,y,n)){same=false;break;}
+        if(fread(x,1,n,left)!=n || fread(y,1,n,right)!=n){same=-1;break;}
+        if(memcmp(x,y,n)){same=0;break;}
         size-=n;
     }
-    if(ferror(left)||ferror(right))same=false;
+    if(same==1 && (fgetc(left)!=EOF || fgetc(right)!=EOF))same=-1;
+    if(ferror(left)||ferror(right))same=-1;
     fclose(left);fclose(right);return same;
 }
 static void restore_preflight(void){
@@ -1200,14 +1288,15 @@ static void restore_preflight(void){
         const char *rel=view.rows[i].path,*target=NULL;
         char dst[1024],src[1024];
         size_t n=strlen(rel);
-        if(n>=8 && !strncmp(rel+n-8,".part",5)){view.unknown++;continue;}
+        if(n>=8 && !strncmp(rel+n-8,".part",5) && strspn(rel+n-3,"0123456789")==3){view.unknown++;continue;}
         if(!strncmp(rel,"user/",5))target=rel;
         else if(!strncmp(rel,"system_data_ref/",16)){
-            if(!strncmp(rel,"system_data_ref/mms/",20))
-                snprintf(dst,sizeof dst,"/system_data/priv/mms/%s",rel+20);
-            else snprintf(dst,sizeof dst,"/system_data/%s",rel+16);
+            int len=!strncmp(rel,"system_data_ref/mms/",20)?
+                snprintf(dst,sizeof dst,"/system_data/priv/mms/%s",rel+20):
+                snprintf(dst,sizeof dst,"/system_data/%s",rel+16);
+            if(len<0 || len>=(int)sizeof dst){view.unknown++;continue;}
             target=dst;
-        }else if(!strncmp(rel,"custom/",7))target=rel+6;
+        }else if(!strncmp(rel,"custom/",7))target=rel+7;
         if(!target){view.unknown++;continue;}
         if(target!=dst && snprintf(dst,sizeof dst,"/%s",target)>=sizeof dst){view.unknown++;continue;}
         struct stat st;
@@ -1218,26 +1307,32 @@ static void restore_preflight(void){
         if(!S_ISREG(st.st_mode)){view.unknown++;continue;}
         if(st.st_size<0 || (uint64_t)st.st_size!=view.rows[i].bytes){view.conflict++;continue;}
         if(snprintf(src,sizeof src,"%s/%s",view.root,rel)>=sizeof src){view.unknown++;continue;}
-        if(equal_files(src,dst,view.rows[i].bytes))view.duplicate++;
+        int same=equal_files(src,dst,view.rows[i].bytes);
+        if(same<0)view.unknown++;
+        else if(same)view.duplicate++;
         else view.conflict++;
     }
     view.unknown+=view.total-view.count;
 }
 
-bool view_archive(const char *usb,const char *name,bool importing){
+bool view_archive(const char *usb,const char *name,bool importing,bool secondary){
     view_begin();
-    char base[128];
-    uint64_t total=0;
+    char base[128],manifest[1024],expected[65],actual[65];
     bool ok=slot_name_ok(name) && (!importing || usb_base(usb,base,false));
     if(ok){
-        int n=snprintf(view.root,sizeof view.root,"%s/%s",importing?base:BACKUP_DIR,name);
-        ok=n>0 && n<(int)sizeof view.root && walk_slot(view.root,NULL,0,&total,0);
+        int n=snprintf(view.root,sizeof view.root,"%s/%s",importing?base:local_archive(secondary),name);
+        ok=n>0 && n<(int)sizeof view.root && join_path(manifest,view.root,"manifest.json");
     }
-    view.active=false;
-    char expected[65];
     int version=ok?read_digest(view.root,expected):0;
     view.legacy=version==2;
-    bool valid=ok && view.total && (version==2 || (version==3 && verify_tree(view.root,expected)));
-    if(valid)restore_preflight();
+    bool valid=version && manifest_hash(manifest,reviewed_manifest,NULL) &&
+               hash_size(view.root,actual,NULL) && view.total && (version==2 || !strcmp(actual,expected));
+    view.active=false;
+    if(valid){
+        strcpy(reviewed_hash,actual);
+        reviewed_secondary=secondary;
+        reviewed_import=importing;
+        if(importing)restore_preflight();
+    }
     return valid;
 }
