@@ -3,12 +3,15 @@
 #include <assert.h>
 Explorer explorer;
 int file_info(int fd,struct stat *st){return fstat(fd,st);}
+int readable_info(const char *path,struct stat *st){return stat(path,st);}
 void ui_render(void){}
+void ui_set_progress(const char *task,const char *item,uint64_t done,uint64_t total){}
 void log_msg(const char *fmt,...){}
 void browse(const char *name){strcpy(E.cwd,name);E.count=0;}
-uint64_t get_free_space(const char *path){errno=0;return 9000000;}
+uint64_t get_free_space(const char *path){errno=0;return 128ULL*1024*1024;}
 int mkdir_p(const char *name,int mode){return mkdir(name,mode)&&errno!=EEXIST?-1:0;}
-static int phase,broken,uploads,corrupt;
+static int phase,broken,uploads,corrupt,large;
+static uint64_t large_left;
 static uint32_t tx,cmd;
 static int mock(void *unused,uint8_t ep,void *v,int n,int *got,unsigned timeout){
  uint8_t *p=v;
@@ -20,6 +23,17 @@ static int mock(void *unused,uint8_t ep,void *v,int n,int *got,unsigned timeout)
  }
  if(ep==out){tx=u32(p+8);cmd=u16(p+6);phase=0;*got=n;return 0;}
  memset(p,0,n);put(p+8,tx);
+ if(large && cmd==0x1009){
+    if(!phase++){
+       large_left=33u*1024*1024;
+       int chunk=BLOCK-12;
+       put(p,large_left+12);put(p+4,2|(cmd<<16));memset(p+12,'q',chunk);
+       large_left-=chunk;*got=BLOCK;return 0;
+    }
+    if(large_left){int chunk=large_left>BLOCK?BLOCK:(int)large_left;memset(p,'q',chunk);
+       large_left-=chunk;*got=chunk;return 0;}
+    put(p,12);put(p+4,3|(0x2001u<<16));*got=12;return 0;
+ }
  if(cmd==0x100c || cmd==0x100d){
     *got=cmd==0x100c?24:12;put(p,*got);put(p+4,3|(0x2001u<<16));put(p+20,77);return 0;
  }
@@ -60,6 +74,12 @@ int main(void){
  dev=&usb;session=true;assert(listing());corrupt=1;
  strcpy(sending,"local/z");upload_file();upload_file();
  assert(!session && uploads==2 && strstr(E.message,"не подтверждена"));
+ large=1;broken=0;dev=&usb;session=true;depth=1;store=42;ids[0]=42;
+ strcpy(folder,"/0000002A");strcpy(E.items[0].path,"/big.bin");E.row=0;sizes[0]=33u*1024*1024;
+ take_file();assert(!session);
+ struct stat info;assert(!stat("inbox/0000002A/big.bin",&info) && info.st_size==33u*1024*1024);
+ assert(access("inbox/0000002A/big.bin.partial",F_OK));
+ puts("PASS: streamed MTP import beyond 32 MiB, finalized without partial file");
  puts("PASS: MTP send, cancel, conflict, UTF-16, read-back and mismatched data");
  puts("PASS: mock USB MTP listing, confirmation, import, no overwrite, disconnect cleanup");
 }

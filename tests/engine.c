@@ -23,6 +23,10 @@ static void put(const char *path,const char *data){
 }
 int main(void){
  char root[256];assert(getcwd(root,sizeof root));assert(prepare_storage());
+ char mounts[8][64];assert(!list_usb_mounts(mounts,8));
+ assert(!mkdir("usb_mount3",0700) && !mkdir("usb_mount0",0700));
+ assert(list_usb_mounts(mounts,8)==2 && !strcmp(mounts[0],"usb_mount0") && !strcmp(mounts[1],"usb_mount3"));
+ char first[64];assert(find_usb_mount(first,sizeof first) && !strcmp(first,mounts[0]));
  assert(!probe_write(root));
  assert(!open_folder("missing") && errno==ENOENT);
  assert(!symlink(".","shortcut") && !open_folder("shortcut"));unlink("shortcut");
@@ -70,6 +74,9 @@ int main(void){
  assert(!ftruncate(fileno(big),9000000));assert(!fclose(big));
  assert(!backup_create(BACKUP_DIR,&o));
  assert(!mkdir_p("usb/PS4/EXPORT/BACKUP/20000101_0101_00",0700));
+ assert(!mkdir_p("usb/PS4/EXPORT/BACKUP/201503180030_00",0700));
+ put("usb/PS4/EXPORT/BACKUP/201503180030_00/archive.dat","SCECAF");
+ assert(stock_backup_count("usb")==1);
  put("usb/PS4/EXPORT/BACKUP/20000101_0101_00/manifest.json","{\n  \"format\": \"PS4_NON_DESTRUCTIVE_BACKUP_V2\",\n  \"titles\": []\n}\n");
  put("usb/PS4/EXPORT/BACKUP/20000101_0101_00/test","old format");
  assert(view_archive("usb","20000101_0101_00",true) && view.legacy);
