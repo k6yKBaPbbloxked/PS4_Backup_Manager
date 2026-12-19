@@ -1,6 +1,7 @@
 """Synthetic SCECAF fixture: two raw blobs, one spanning a volume boundary."""
 import hmac
 import json
+import os
 from pathlib import Path
 import struct
 import subprocess
@@ -63,7 +64,31 @@ assert (target / "blob00000.bin").read_bytes() == plain1
 assert (target / "blob00001.bin").read_bytes() == plain2
 assert all(x["hmac"] == "verified" for x in json.loads((target / "segments.json").read_text())["blobs"])
 assert subprocess.run([sys.executable, script, root, target], capture_output=True).returncode != 0
+# The shell expands archive*.dat to several arguments; a quoted pattern works too.
+for selection in ([str(root / "archive.dat"), str(root / "archive0001.dat")],
+                  [str(root / "archive*.dat")]):
+    result = json.loads(subprocess.check_output([sys.executable, script, *selection]))
+    assert result["segments"] == 2 and result["folder"] == str(root)
+parent = root.parent / "backup_slots"
+for name in ("slot_a", "slot_b"):
+    slot = parent / name
+    slot.mkdir(parents=True)
+    for part in ("archive.dat", "archive0001.dat"):
+        os.link(root / part, slot / part)
+found = json.loads(subprocess.check_output([sys.executable, script, parent]))
+assert [Path(item["folder"]).name for item in found["backups"]] == ["slot_a", "slot_b"]
+multi = root.parent / "multi_out"
+subprocess.check_call([sys.executable, script, parent, "--output", multi], stdout=subprocess.DEVNULL)
+for name in ("slot_a", "slot_b"):
+    assert (multi / name / "blob00000.bin").read_bytes() == plain1
+    assert (multi / name / "blob00001.bin").read_bytes() == plain2
+usb = root.parent / "USB" / "PS4" / "EXPORT" / "BACKUP"
+usb.mkdir(parents=True)
+(usb / "slot_a").mkdir()
+for part in ("archive.dat", "archive0001.dat"):
+    os.link(root / part, usb / "slot_a" / part)
+assert len(json.loads(subprocess.check_output([sys.executable, script, usb.parents[2]]))["folder"]) > 0
 (root / "archive0001.dat").write_bytes(b"corrupt!!")
 assert subprocess.run([sys.executable, script, root, root.parent / "corrupt"], capture_output=True).returncode != 0
 assert not (root.parent / "corrupt" / "blob00001.bin").exists()
-print("PASS: stock SCECAF extraction, split volume, HMAC, no overwrite and corruption")
+print("PASS: stock CAF extraction, slot discovery, globs, split volume, HMAC and corruption")

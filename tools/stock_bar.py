@@ -5,11 +5,13 @@ This does not reconstruct the original PS4 paths or install/restore anything.
 Only the selected backup directory is read; output must be a new directory.
 """
 import argparse
+import glob
 import hashlib
 import hmac
 import json
 import os
 from pathlib import Path
+import re
 import struct
 import sys
 
@@ -31,6 +33,42 @@ CIPHER_KEY = bytes.fromhex("79c8ccc889a1540d4f2e27bb614fd653")
 
 class FormatError(ValueError):
     pass
+
+
+PART_NAME = re.compile(r"archive(?:[0-9]{4})?\.dat\Z", re.IGNORECASE)
+
+
+def discover(inputs):
+    """Find backup slots; every directory is an independent CAF volume set."""
+    slots = set()
+    for raw in inputs:
+        matches = glob.glob(raw) if glob.has_magic(raw) else [raw]
+        if not matches:
+            raise FormatError(f"no archive matches: {raw}")
+        for match in matches:
+            path = Path(match).resolve(strict=True)
+            if path.is_file():
+                if not PART_NAME.fullmatch(path.name):
+                    raise FormatError(f"not an archive volume: {path.name}")
+                slots.add(path.parent)
+                continue
+            if not path.is_dir():
+                raise FormatError(f"not a backup directory: {path}")
+            # A selected slot wins over any children; no volumes cross slots.
+            candidates = [path]
+            standard = path / "PS4" / "EXPORT" / "BACKUP"
+            if standard.is_dir():
+                candidates.append(standard)
+            for parent in candidates:
+                if (parent / "archive.dat").is_file():
+                    slots.add(parent)
+                    break
+                slots.update(child for child in parent.iterdir()
+                             if child.is_dir() and not child.is_symlink()
+                             and (child / "archive.dat").is_file())
+    if not slots:
+        raise FormatError("no archive.dat found in the selected folder or its backup slots")
+    return sorted(slots)
 
 
 class Volumes:
@@ -160,36 +198,52 @@ def extract_segment(volumes, segment, destination, allow_unverified):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="PS4 SCECAF raw blob extractor (PC/Termux)")
-    parser.add_argument("archive", help="archive.dat or its containing folder")
-    parser.add_argument("output", nargs="?", help="new output folder; omit for inspection")
+    parser.add_argument("archives", nargs="+", help="backup folder, archive*.dat, or multiple volumes")
+    parser.add_argument("--output", help="new output folder; omit for inspection")
     parser.add_argument("--allow-unverified", action="store_true",
                         help="extract when the experimental CAF HMAC check differs")
     args = parser.parse_args(argv)
-    volumes = Volumes(args.archive)
-    try:
-        header_ok, segments = parse(volumes)
-        result = {"format": "PS4_SCECAF_RAW_BLOBS", "header_hmac":
-                  "verified" if header_ok else "unverified", "segments": len(segments),
-                  "total_bytes": sum(s[4] for s in segments)}
-        if not args.output:
-            print(json.dumps(result, indent=2))
-            return 0
-        target = Path(args.output).resolve()
-        if target == volumes.folder or volumes.folder in target.parents:
-            raise FormatError("output must be outside the original backup directory")
-        if not header_ok and not args.allow_unverified:
-            raise FormatError("header HMAC differs; use --allow-unverified only for research")
-        target.mkdir(parents=False, exist_ok=False)
-        result["blobs"] = []
-        for pos, segment in enumerate(segments):
-            name = f"blob{pos:05d}.bin"
-            result["blobs"].append(extract_segment(volumes, segment, target / name,
-                                                   args.allow_unverified))
-        (target / "segments.json").write_text(json.dumps(result, indent=2) + "\n")
-        print(json.dumps(result, indent=2))
-        return 0
-    finally:
-        volumes.close()
+    paths = args.archives[:]
+    output = args.output
+    # Keep the original two-positional-argument invocation working.
+    if output is None and len(paths) == 2 and not glob.has_magic(paths[-1]):
+        last = Path(paths[-1])
+        if (not PART_NAME.fullmatch(last.name) and
+                (not last.exists() or (last / "segments.json").exists())):
+            output = paths.pop()
+    folders = discover(paths)
+    root = Path(output).resolve() if output else None
+    if root:
+        if root.exists():
+            raise FormatError(f"output already exists: {root}")
+        if any(root == folder or folder in root.parents for folder in folders):
+            raise FormatError("output must be outside every original backup directory")
+        if len(folders) > 1 and len({folder.name for folder in folders}) != len(folders):
+            raise FormatError("backup slot names collide; select one parent at a time")
+    results = []
+    for folder in folders:
+        volumes = Volumes(folder)
+        try:
+            header_ok, segments = parse(volumes)
+            result = {"format": "PS4_SCECAF_RAW_BLOBS", "folder": str(folder), "header_hmac":
+                      "verified" if header_ok else "unverified", "segments": len(segments),
+                      "total_bytes": sum(s[4] for s in segments)}
+            if root:
+                if not header_ok and not args.allow_unverified:
+                    raise FormatError(f"header HMAC differs in {folder}")
+                target = root / folder.name if len(folders) > 1 else root
+                target.mkdir(parents=True, exist_ok=False)
+                result["blobs"] = []
+                for pos, segment in enumerate(segments):
+                    name = f"blob{pos:05d}.bin"
+                    result["blobs"].append(extract_segment(volumes, segment, target / name,
+                                                           args.allow_unverified))
+                (target / "segments.json").write_text(json.dumps(result, indent=2) + "\n")
+            results.append(result)
+        finally:
+            volumes.close()
+    print(json.dumps(results[0] if len(results) == 1 else {"backups": results}, indent=2))
+    return 0
 
 
 if __name__ == "__main__":

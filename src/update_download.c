@@ -107,7 +107,7 @@ static int http_get(int ctx,const char *url,FILE *dst,char *json,size_t limit,
     char current[8192],next[8192];
     if(strlen(url)>=sizeof current)return -6;
     strcpy(current,url);
-    tpl=sceHttpCreateTemplate(ctx,"PS4Backup/01.31",ORBIS_HTTP_VERSION_1_1,1);
+    tpl=sceHttpCreateTemplate(ctx,"PS4Backup/01.32",ORBIS_HTTP_VERSION_1_1,1);
     if(tpl<0)goto done;
     sceHttpSetAutoRedirect(tpl,0);
     int enabled=1;
