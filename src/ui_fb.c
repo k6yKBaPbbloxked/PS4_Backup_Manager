@@ -249,7 +249,9 @@ static void panel(void) {
         snprintf(text,sizeof(text),"Копия %d из %d",n+1,state.backup_slot_count);
         label(987,460,1790,1,ICE,text);
         label(987,546,1790,2,WHITE,state.backup_slots[n]);
-        label(987,619,1790,0,ICE,"L1 / R1  USB     Влево / вправо  Копия     X / Enter  Просмотр");
+        label(987,619,1790,0,ICE,state.menu_index==IMPORT_USB?
+              "L1 / R1 USB    Влево / вправо Копия    □ / F2 Штатный .dat":
+              "L1 / R1 USB    Влево / вправо Копия    X / Enter Просмотр");
         snprintf(text,sizeof(text),"%s%s",state.menu_index == IMPORT_USB ? "На PS4: " : "На USB: ",
                  state.menu_index == IMPORT_USB ? "/data/PS4BACKUP/" : "/PS4/EXPORT/BACKUP/");
         label(987,690,1790,0,AQUA,text);
@@ -268,7 +270,7 @@ static void panel(void) {
         snprintf(text,sizeof text,"USB %d/%d: %s",state.usb_count?state.selected_usb+1:0,state.usb_count,
                  state.usb_path[0]?state.usb_path:"—");
         label(1100,711,1800,0,ICE,text);
-        label(1100,758,1800,0,ICE,"L1 / R1  Выбрать USB; △  Обновить");
+        label(1100,758,1800,0,ICE,"L1 / R1 USB; □ / F2 Выбрать папку или .dat; △ Обновить");
         return;
     }
     const char *title = !connected ? "Проверьте доступ" :
@@ -336,11 +338,12 @@ static void format_bytes(char *out,size_t cap,uint64_t n);
 static void draw_explorer(void) {
     Explorer *e=&explorer;
     char info[160];
-    label(116,227,1370,2,WHITE,state.source_picker?"Источник данных":phone_active()?"Телефон MTP":"Диск PS4");
+    label(116,227,1370,2,WHITE,state.stock_browse?"Поиск штатной копии PS4":
+          state.source_picker?"Источник данных":phone_active()?"Телефон MTP":"Диск PS4");
     snprintf(info,sizeof info,"Выбрано: %d",e->picked);
-    if(!state.source_picker) label(1450,221,1800,1,AQUA,info);
+    if(!state.source_picker && !state.stock_browse) label(1450,221,1800,1,AQUA,info);
     label(119,281,1400,0,ICE,e->cwd);
-    if(!phone_active() && !state.source_picker && e->count && !e->items[e->row].dir)
+    if(!phone_active() && !state.source_picker && !state.stock_browse && e->count && !e->items[e->row].dir)
         label(1420,281,1800,0,AQUA,"Вправо  На телефон");
     int top=e->row/9*9;
     if(!e->count) label(150,397,1770,1,ICE,phone_active() || e->incomplete?"Нет доступных элементов":"Папка пуста");
@@ -381,6 +384,14 @@ static void draw_explorer(void) {
             return;
         }
         label(116,997,1800,0,WHITE,state.keyboard?"Enter  Открыть или импортировать    /    Esc  Назад    /    F5  Отключить":"X  Открыть или импортировать    /    Круг  Назад    /    Треугольник  Отключить");
+        return;
+    }
+    if(state.stock_browse){
+        label(116,913,1610,0,AQUA,e->message[0]?e->message:
+              "Откройте каталог копии или выберите любой archive*.dat");
+        label(116,997,1800,0,WHITE,state.keyboard?
+              "Enter  Открыть / Выбрать .dat    F9  Выбрать папку    Esc  Назад    F5  Выход":
+              "X  Открыть / Выбрать .dat    OPTIONS  Выбрать папку    Круг  Назад    △  Выход");
         return;
     }
     if(state.source_picker){
@@ -507,6 +518,34 @@ static void draw_preview(void){
     snprintf(buf,sizeof buf,"%s  %s     /     Вверх и вниз  Выбор     /     Влево и вправо  Страницы     /     %s  Назад",
              state.keyboard?"Enter":"X",state.preview_ok?action:"Закрыть",state.keyboard?"Esc":"Круг");
     label(116,997,1790,0,WHITE,buf);
+}
+
+static void draw_stock_preview(void){
+    char buf[256],sz[48];
+    format_bytes(sz,sizeof sz,state.stock.bytes);
+    label(116,225,1200,2,WHITE,"Штатная копия PS4: части .dat");
+    snprintf(buf,sizeof buf,"%u частей / %s",state.stock.parts,sz);
+    label(116,278,1790,1,AQUA,buf);
+    label(116,327,1790,0,ICE,state.stock.folder);
+    int start=state.cursor/7*7;
+    for(int i=start;i<view.count && i<start+7;i++){
+        ViewFile *f=&view.rows[i];
+        int y=374+(i-start)*69;
+        bool on=i==state.cursor;
+        box(116,y,1688,63,on?WHITE:0xff00133f,on?254:140);
+        label(157,y+42,1450,1,on?INK:WHITE,f->path);
+        format_bytes(sz,sizeof sz,f->bytes);
+        label(1510,y+42,1780,0,on?INK:ICE,sz);
+    }
+    snprintf(buf,sizeof buf,"Страница %d/%d   /   Показано %d из %u",
+             view.count?start/7+1:0,(view.count+6)/7,view.count,view.total);
+    label(116,879,1790,0,ICE,buf);
+    if(state.stock.missing || state.stock.unreadable){
+        snprintf(buf,sizeof buf,"Неполная копия: пропущено %u; нечитабельно %u",
+                 state.stock.missing,state.stock.unreadable);
+        label(116,925,1790,0,0xffffce87,buf);
+    }else label(116,925,1790,0,AQUA,"Все найденные части читаются; содержимое и целостность не проверены");
+    label(116,997,1790,0,WHITE,"Только просмотр состава. X / Enter или Круг / Esc — проводник");
 }
 
 static void draw_categories(void) {
@@ -685,6 +724,7 @@ static void compose(void) {
     if (!explorer.open && !state.choosing) label(1440,235,1800,0,state.db_readable ? AQUA : ICE,state.db_readable ? "app.db: чтение есть" : "app.db: нет чтения");
     if (!explorer.open && !state.choosing) label(1440,270,1800,0,state.system_readable ? AQUA : ICE,state.system_readable ? "/user: чтение есть" : "/user: нет доступа");
     box(116,153,1688,1,ICE,112);
+    if(state.stock_preview){ draw_stock_preview(); return; }
     if(state.preview){ draw_preview(); return; }
     if(explorer.open){ draw_explorer(); return; }
     if(state.result_open && (state.backup_result==BACKUP_NO_INPUT ||

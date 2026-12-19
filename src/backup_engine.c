@@ -989,6 +989,75 @@ int stock_backup_count(const char *usb) {
     closedir(dir);
     return count;
 }
+static int stock_part_name(const char *name) {
+    if(!strcmp(name,"archive.dat"))return 0;
+    if(strlen(name)!=15 || strncmp(name,"archive",7) || strcmp(name+11,".dat"))return -1;
+    int number=0;
+    for(int i=7;i<11;i++){
+        if(name[i]<'0' || name[i]>'9')return -1;
+        number=number*10+name[i]-'0';
+    }
+    return number>0?number:-1;
+}
+bool stock_inspect(const char *path,StockSummary *summary) {
+    if(!path || !summary || strlen(path)>=sizeof summary->folder){errno=ENAMETOOLONG;return false;}
+    char folder[sizeof summary->folder];
+    snprintf(folder,sizeof folder,"%s",path);
+    struct stat st;
+    if(readable_info(path,&st)){return false;}
+    if(S_ISREG(st.st_mode)){
+        char *name=strrchr(folder,'/');
+        if(stock_part_name(name?name+1:folder)<0 || !name){errno=EINVAL;return false;}
+        if(name==folder)name[1]=0;
+        else *name=0;
+    }else if(!S_ISDIR(st.st_mode)){errno=EINVAL;return false;}
+    DIR *dir=open_folder(folder);
+    if(!dir)return false;
+    // The stock format numbers at most 9999 additional parts. Keep the table
+    // bounded while still accounting for every part of a large backup.
+    static uint64_t sizes[10000];
+    static unsigned char seen[10000];
+    memset(seen,0,sizeof seen);
+    memset(summary,0,sizeof *summary);
+    snprintf(summary->folder,sizeof summary->folder,"%s",folder);
+    int max=0;
+    struct dirent *entry;
+    int read_error=0;
+    for(;;){
+        errno=0;
+        entry=readdir(dir);
+        if(!entry){read_error=errno;break;}
+        int index=stock_part_name(entry->d_name);
+        if(index<0)continue;
+        char full[1024];
+        if(snprintf(full,sizeof full,"%s/%s",folder,entry->d_name)>=(int)sizeof full ||
+           readable_info(full,&st) || !S_ISREG(st.st_mode) || st.st_size<=0){
+            summary->unreadable++;
+            continue;
+        }
+        seen[index]=1;sizes[index]=(uint64_t)st.st_size;
+        if(index>max)max=index;
+    }
+    closedir(dir);
+    if(read_error){errno=read_error;return false;}
+    view_begin();
+    for(int i=0;i<=max;i++){
+        if(!seen[i]){
+            if(i || max)summary->missing++;
+            continue;
+        }
+        char name[32];
+        if(i)snprintf(name,sizeof name,"archive%04d.dat",i);
+        else snprintf(name,sizeof name,"archive.dat");
+        view_add("",name,sizes[i]);
+        summary->parts++;
+        summary->bytes+=sizes[i];
+    }
+    summary->has_start=seen[0]!=0;
+    view.active=false;
+    if(!summary->parts){errno=ENOENT;return false;}
+    return true;
+}
 bool usb_backup_base(const char *usb,char *out,size_t cap){
     char base[128];
     if(!usb_base(usb,base,true) || strlen(base)+1>cap)return false;

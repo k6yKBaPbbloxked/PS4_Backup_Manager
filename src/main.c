@@ -486,6 +486,19 @@ static void choose_categories(UiState *s,uint32_t buttons){
 }
 
 static void handle_input(UiState *state, uint32_t buttons) {
+    if(state->stock_preview){
+        if(buttons & (ORBIS_PAD_BUTTON_CIRCLE|ORBIS_PAD_BUTTON_CROSS|ORBIS_PAD_BUTTON_OPTIONS)){
+            state->stock_preview=false;
+            browse(state->stock.folder);
+        }else if(view.count){
+            int step=(buttons&ORBIS_PAD_BUTTON_DOWN)?1:(buttons&ORBIS_PAD_BUTTON_UP)?-1:
+                     (buttons&ORBIS_PAD_BUTTON_RIGHT)?7:(buttons&ORBIS_PAD_BUTTON_LEFT)?-7:0;
+            state->cursor+=step;
+            if(state->cursor<0)state->cursor=0;
+            if(state->cursor>=view.count)state->cursor=view.count-1;
+        }
+        ui_render();return;
+    }
     if(state->preview){
         if(buttons & ORBIS_PAD_BUTTON_CIRCLE){
             state->preview=false;
@@ -542,7 +555,37 @@ static void handle_input(UiState *state, uint32_t buttons) {
         return;
     }
     state->status[0] = 0;
-    if(!state->choosing && (state->menu_index==ARCHIVE || state->menu_index==IMPORT_USB) &&
+    if(state->stock_browse && explorer.open){
+        if(buttons & ORBIS_PAD_BUTTON_TRIANGLE){
+            explorer.open=false;state->stock_browse=false;
+        }else if(buttons & ORBIS_PAD_BUTTON_OPTIONS ||
+                 (buttons & ORBIS_PAD_BUTTON_CROSS && explorer.count &&
+                  !explorer.items[explorer.row].dir)){
+            const char *path=(buttons & ORBIS_PAD_BUTTON_OPTIONS)?explorer.cwd:explorer.items[explorer.row].path;
+            if(stock_inspect(path,&state->stock)){
+                state->stock_preview=true;state->cursor=0;explorer.open=false;
+                log_msg("Штатная копия %s: %u частей, %llu байт, пропущено %u, нечитабельно %u",
+                        state->stock.folder,state->stock.parts,(unsigned long long)state->stock.bytes,
+                        state->stock.missing,state->stock.unreadable);
+            }else snprintf(explorer.message,sizeof explorer.message,
+                           "Штатная копия не найдена: %s (%d)",error_name(errno),errno);
+        }else browse_key(buttons);
+        if(!explorer.open && !state->stock_preview)state->stock_browse=false;
+        ui_render();return;
+    }
+    if(!state->choosing && !explorer.open && state->menu_index==IMPORT_USB &&
+       (buttons & ORBIS_PAD_BUTTON_SQUARE)){
+        if(!state->usb_path[0])snprintf(state->status,sizeof state->status,"Выберите USB и нажмите □ / F2");
+        else{
+            char folder[128];
+            snprintf(folder,sizeof folder,"%s/PS4/EXPORT/BACKUP",state->usb_path);
+            browse(folder);
+            if(!explorer.open)browse(state->usb_path);
+            state->stock_browse=explorer.open;
+        }
+        ui_render();return;
+    }
+    if(!state->choosing && !explorer.open && (state->menu_index==ARCHIVE || state->menu_index==IMPORT_USB) &&
        (buttons & (ORBIS_PAD_BUTTON_L1|ORBIS_PAD_BUTTON_R1))){
         refresh_usb(state);
         select_usb(state,(buttons & ORBIS_PAD_BUTTON_L1)?-1:1);
