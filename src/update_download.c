@@ -3,6 +3,7 @@
 #include "fs_utils.h"
 #include "ui_fb.h"
 #include "logger.h"
+#include "update_version.h"
 #include <orbis/Http.h>
 #include <orbis/Ssl.h>
 #include <orbis/Net.h>
@@ -18,6 +19,10 @@
 
 // OpenOrbis 0.5.4 declares this export without argument types.
 void sceHttpSetAutoRedirect(int32_t id,int32_t enabled);
+
+#ifndef APP_VERSION
+#define APP_VERSION "00.00"
+#endif
 
 #define RELEASES "https://api.github.com/repos/k6yKBaPbbloxked/PS4_Backup_Manager/releases?per_page=1"
 #define BASE "https://github.com/k6yKBaPbbloxked/PS4_Backup_Manager/releases/download/"
@@ -78,7 +83,7 @@ int update_trust_prepare(void){
 
 static int redirect_url(int req,char *out,size_t cap){
     char *headers=NULL;size_t length=0;
-    if(sceHttpGetAllResponseHeaders(req,&headers,&length)<0 || !headers || length>16384)return -6;
+    if(sceHttpGetAllResponseHeaders(req,&headers,&length)<0 || !headers || length>65536)return -6;
     const char *p=headers,*end=headers+length;
     while(p<end){
         const char *line=p;
@@ -107,8 +112,9 @@ static int http_get(int ctx,const char *url,FILE *dst,char *json,size_t limit,
     char current[8192],next[8192];
     if(strlen(url)>=sizeof current)return -6;
     strcpy(current,url);
-    tpl=sceHttpCreateTemplate(ctx,"PS4Backup/01.32",ORBIS_HTTP_VERSION_1_1,1);
+    tpl=sceHttpCreateTemplate(ctx,"PS4Backup/" APP_VERSION,ORBIS_HTTP_VERSION_1_1,1);
     if(tpl<0)goto done;
+    sceHttpSetResponseHeaderMaxSize(tpl,65536);
     sceHttpSetAutoRedirect(tpl,0);
     int enabled=1;
     if(sceHttpGetAutoRedirect(tpl,&enabled)<0 || enabled){rc=-6;goto done;}
@@ -166,13 +172,10 @@ static int metadata(const char *json,char tag[80],char digest[65],uint64_t *size
         (release[i]>='A'&&release[i]<='Z') || (release[i]>='0'&&release[i]<='9') ||
         release[i]=='-' || release[i]=='_' || release[i]=='.'))return -10;
     memcpy(tag,release,n);tag[n]=0;
-    const char *asset=strstr(end,"\"name\":\"PS4BACKUP_PATCH.pkg\"");
-    if(!asset)asset=strstr(end,"\"name\": \"PS4BACKUP_PATCH.pkg\"");
-    const char *chosen=asset ? "PS4BACKUP_PATCH.pkg" : "PS4BACKUP.pkg";
-    if(!asset)asset=strstr(end,"\"name\":\"PS4BACKUP.pkg\"");
+    const char *asset=strstr(end,"\"name\":\"PS4BACKUP.pkg\"");
     if(!asset)asset=strstr(end,"\"name\": \"PS4BACKUP.pkg\"");
     if(!asset)return -11;
-    strcpy(asset_name,chosen);
+    strcpy(asset_name,"PS4BACKUP.pkg");
     const char *next=strstr(asset+7,"\"name\"");
     const char *d=strstr(asset,"\"digest\"");
     if(!d || (next && d>next))return -12;
@@ -208,7 +211,7 @@ int update_pkg_download(char *out,size_t cap){
     sceNetInit();
     net=sceNetPoolCreate("backup-update",128*1024,0);if(net<0)goto done;
     ssl=sceSslInit(1024*1024);if(ssl<0)goto done;
-    ctx=sceHttpInit(net,ssl,512*1024);if(ctx<0)goto done;
+    ctx=sceHttpInit(net,ssl,1024*1024);if(ctx<0)goto done;
     if(ca_count!=121 && update_trust_prepare()<0){rc=-19;goto done;}
     rc=sceHttpsLoadCert(ctx,ca_count,ca_refs,NULL,NULL);
     if(rc<0)goto done;
@@ -216,6 +219,10 @@ int update_pkg_download(char *out,size_t cap){
     uint64_t count=0,size=0;char tag[80],digest[65],asset_name[24];
     rc=http_get(ctx,RELEASES,NULL,json,128*1024,NULL,&count);if(rc<0)goto done;
     rc=metadata(json,tag,digest,&size,asset_name);if(rc<0)goto done;
+    if(update_release_is_current(json,APP_VERSION)){
+        log_msg("Обновление: установленная версия %s, релиз %s; загрузка не нужна",APP_VERSION,tag);
+        rc=2;goto done;
+    }
     char url[256];snprintf(url,sizeof url,BASE "%s/%s",tag,asset_name);
     const char *dirs[]={UPDATE_DIR1,UPDATE_DIR2};
     char path[160],partial[176];FILE *f=NULL;
@@ -259,11 +266,10 @@ int update_pkg_download(char *out,size_t cap){
     if(rc==0){
         // Header check before replacing a previously staged package.
         FILE *check=fopen(partial,"rb");unsigned char head[0x80];
-        unsigned wanted=!strcmp(asset_name,"PS4BACKUP_PATCH.pkg") ? 0x1e : 0x1a;
         if(!check || fread(head,1,sizeof head,check)!=sizeof head ||
            memcmp(head,"\177CNT",4) || memcmp(head+0x40,"IV0000-CUSA99001_00-CUSTOMBACKUP0000",36) ||
            ((unsigned)head[0x74]<<24 | (unsigned)head[0x75]<<16 |
-            (unsigned)head[0x76]<<8 | head[0x77]) != wanted)rc=-16;
+            (unsigned)head[0x76]<<8 | head[0x77]) != 0x1a)rc=-16;
         if(check)fclose(check);
     }
     if(rc==0){
