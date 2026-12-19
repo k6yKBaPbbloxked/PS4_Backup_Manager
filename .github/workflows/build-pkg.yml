@@ -51,7 +51,7 @@ jobs:
           cp PS4BACKUP_PATCH.pkg "$GITHUB_WORKSPACE/PS4BACKUP_PATCH.pkg"
       - uses: actions/upload-artifact@v4
         with:
-          name: PS4_Backup-01.29
+          name: PS4_Backup-01.30
           path: |
             PS4BACKUP.pkg
             PS4BACKUP_PATCH.pkg
@@ -67,7 +67,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: PS4_Backup-01.29
+          name: PS4_Backup-01.30
       - name: Publish verified package
         env:
           GH_TOKEN: ${{ github.token }}
@@ -80,4 +80,4 @@ jobs:
           gh release create "$tag" "$pkg" "$patch" --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" --prerelease \
             --title "PS4 Backup Manager - build $GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" \
-            --notes "01.29: импорт ищет доступные данные на USB при EACCES в /data; HTTPS загружает проверенный набор CA перед ps4-libjbc и следует только HTTPS редиректам. Нужна проверка на физической PS4. Полный PKG SHA-256: $(sha256sum "$pkg" | cut -d' ' -f1); patch PKG SHA-256: $(sha256sum "$patch" | cut -d' ' -f1)"
+            --notes "01.30: выбор USB L1/R1 и F3/F4, отдельный пункт MTP с потоковой передачей до предела объекта MTP, диагностика клавиатуры, обнаружение штатного archive.dat без попытки восстановления. Проверка на физической PS4 требуется. Полный PKG SHA-256: $(sha256sum "$pkg" | cut -d' ' -f1); patch PKG SHA-256: $(sha256sum "$patch" | cut -d' ' -f1)"
