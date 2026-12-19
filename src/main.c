@@ -721,11 +721,11 @@ static void handle_input(UiState *state, uint32_t buttons) {
 
 int main(void) {
     if (!ui_init()) {
-        notify_ps4("PS4 Custom Backup 01.30: VideoOut initialization failed");
+        notify_ps4("PS4 Custom Backup 01.31: VideoOut initialization failed");
         return 1;
     }
     UiState *state = ui_get_state();
-    log_msg("Интерфейс запущен: 01.30");
+    log_msg("Интерфейс запущен: 01.31");
     /* Run before UserService, Pad and source scanning. UI is ready for diagnostics. */
     ui_render();
     int trust_result = update_trust_prepare();
