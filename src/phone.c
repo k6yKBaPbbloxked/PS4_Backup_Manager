@@ -23,6 +23,7 @@
 #define IMPORT "inbox"
 #endif
 #define BLOCK 65536
+#define MTP_MAX_OBJECT ((uint64_t)UINT32_MAX-12u)
 static struct {
     int (*Init)(void);
     void (*Exit)(void);
@@ -45,6 +46,7 @@ static uint8_t in,out,buf[BLOCK] __attribute__((aligned(64)));
 static uint32_t seq,store,parents[32],ids[PICK_MAX],sizes[PICK_MAX],handles[PICK_MAX];
 static int depth,confirm=-1;
 static char folder[PATH_CAP],sending[PATH_CAP];
+static char active_dest[128];
 static bool approved,complete_list,comparing;
 static unsigned packet;
 static unsigned u16(const uint8_t *p){return p[0]+256u*p[1];}
@@ -137,17 +139,17 @@ static int receive(void){
     return n;
 }
 // All control datasets must fit in one buffer. File data can span USB transfers.
-static int request(unsigned op,int argc,uint32_t a,uint32_t b,uint32_t c,bool data,int fd,uint32_t expected){
+static int64_t request(unsigned op,int argc,uint32_t a,uint32_t b,uint32_t c,bool data,int fd,uint64_t expected){
     uint32_t id=seq++;
     int len=12+4*argc;
     put(buf,len);put(buf+4,1|(op<<16));put(buf+8,id);
     put(buf+12,a);put(buf+16,b);put(buf+20,c);
     if(bulk(out,len)!=len)return -1;
-    int n=receive(),size=0;
+    int n=receive();uint64_t size=0;
     if(n<12 || u32(buf+8)!=id)return -1;
     if(u16(buf+4)==2 && data){
         uint32_t total=u32(buf);
-        if(u16(buf+6)!=op || total<(unsigned)n || total>32*1024*1024+12)return -1;
+        if(u16(buf+6)!=op || total<(unsigned)n)return -1;
         size=total-12;
         if(fd<0){
             if(total>BLOCK)return -1;
@@ -161,16 +163,25 @@ static int request(unsigned op,int argc,uint32_t a,uint32_t b,uint32_t c,bool da
             }
         }else{
             if(size!=expected)return -1;
-            int off=12,done=0;
+            int off=12;uint64_t done=0,last_progress=0;
             for(;;){
                 int k=n-off;
-                if(k>size-done)return -1;
+                if(k<0 || (uint64_t)k>size-done)return -1;
                 if(comparing){
                     if(read(fd,payload,k)!=k || memcmp(payload,buf+off,k))return -1;
-                }else if(write(fd,buf+off,k)!=k)return -1;
+                }else{
+                    int wrote=0;
+                    while(wrote<k){ssize_t w=write(fd,buf+off+wrote,k-wrote);if(w<=0)return -1;wrote+=w;}
+                }
                 done+=k;
                 if(done==size)break;
                 off=0;n=receive();if(n<=0)return -1;
+                if(done/(4u*1024*1024)>last_progress){
+                    last_progress=done/(4u*1024*1024);
+                    snprintf(E.message,sizeof E.message,"MTP: %.1f / %.1f МиБ → %s",
+                             done/1048576.0,size/1048576.0,active_dest);
+                    ui_set_progress("MTP",E.items[E.row].path,done,size);
+                }
             }
         }
         n=receive();
@@ -251,23 +262,56 @@ void phone_start(void){
 static void take_file(void){
     int r=E.row;
     confirm=-1;
-    char path[PATH_CAP];
-    if(snprintf(path,sizeof path,"%s%s%s",IMPORT,folder,E.items[r].path)>=(int)sizeof path){strcpy(E.message,"Слишком длинный путь");return;}
+    char path[PATH_CAP],partial[PATH_CAP],base[128];
+    snprintf(base,sizeof base,"%s",IMPORT);
+    if(sizes[r]==UINT32_MAX || (uint64_t)sizes[r]>MTP_MAX_OBJECT){
+        strcpy(E.message,"MTP: размер не определён или превышает предел одного объекта");return;
+    }
+retry_path:
+    if(snprintf(path,sizeof path,"%s%s%s",base,folder,E.items[r].path)>=(int)sizeof path ||
+       snprintf(partial,sizeof partial,"%s.partial",path)>=(int)sizeof partial){
+        strcpy(E.message,"Слишком длинный путь");return;
+    }
     char *end=strrchr(path,'/');
     *end=0;
-    if(mkdir_p(path,0755)){strcpy(E.message,"Не удалось создать папку импорта");return;}
+    if(mkdir_p(path,0755)){
+#ifndef PHONE_TEST
+        if(!strncmp(base,IMPORT,sizeof(IMPORT)-1) && ui_get_state()->usb_path[0]){
+            snprintf(base,sizeof base,"%s/PS4IMPORT/phone",ui_get_state()->usb_path);
+            goto retry_path;
+        }
+#endif
+        snprintf(E.message,sizeof E.message,"Папка импорта закрыта (%d). Выберите доступный USB",errno);return;
+    }
     uint64_t space=get_free_space(path);
-    if(!errno && space<sizes[r]+1048576ULL){strcpy(E.message,"Недостаточно места");return;}
+    if(!errno && space<(uint64_t)sizes[r]+1048576ULL){strcpy(E.message,"Недостаточно места для MTP");return;}
     *end='/';
-    int fd=open(path,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW,0600);
-    if(fd<0){snprintf(E.message,sizeof E.message,"Файл уже есть или нет записи (%d)",errno);return;}
-    strcpy(E.message,"Копирование в /data/PS4IMPORT...");ui_render();
-    int n=request(0x1009,1,ids[r],0,0,true,fd,sizes[r]);
-    int bad=close(fd);
-    if(n<0 || bad){unlink(path);stop_error();return;}
+    struct stat existing;
+    if(readable_info(path,&existing)==0){strcpy(E.message,"Файл уже есть; оригинал сохранён");return;}
+    if(errno!=ENOENT){snprintf(E.message,sizeof E.message,"Нет доступа к имени файла (%d)",errno);return;}
+    int fd=open(partial,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW,0600);
+    if(fd<0){
+#ifndef PHONE_TEST
+        if((errno==EACCES || errno==EPERM || errno==EROFS) &&
+           !strcmp(base,IMPORT) && ui_get_state()->usb_path[0]){
+            snprintf(base,sizeof base,"%s/PS4IMPORT/phone",ui_get_state()->usb_path);
+            goto retry_path;
+        }
+#endif
+        snprintf(E.message,sizeof E.message,"Временный файл занят или нет записи (%d)",errno);return;
+    }
+    snprintf(active_dest,sizeof active_dest,"%s",base);
+    snprintf(E.message,sizeof E.message,"MTP → %.105s",base);ui_render();
+    int64_t n=request(0x1009,1,ids[r],0,0,true,fd,sizes[r]);
+    int bad=fsync(fd);if(close(fd))bad=-1;
+    int conflict=readable_info(path,&existing)==0;
+    int conflict_error=errno;
+    if(n!=(int64_t)sizes[r] || bad || conflict || conflict_error!=ENOENT || rename(partial,path)){
+        unlink(partial);stop_error();return;
+    }
     disconnect();browse("/");
     *end=0;browse(path);
-    if(strcmp(E.cwd,path)){strcpy(E.message,"Импорт завершён. Откройте /data/PS4IMPORT");return;}
+    if(strcmp(E.cwd,path)){strcpy(E.message,"MTP: файл получен. Откройте папку импорта");return;}
     for(int i=0;i<E.count;i++)if(!strcmp(strrchr(E.items[i].path,'/')+1,end+1))E.row=i;
     strcpy(E.message,"Импорт завершён. Влево + X  Добавить файл в копию");
 }
@@ -303,6 +347,7 @@ static bool send_data(unsigned code,int fd,uint32_t bytes,uint32_t *handle){
     put(buf,bytes+12);put(buf+4,2u|(code<<16));put(buf+8,tx);
     uint32_t done=0;
     int offset=12;
+    uint32_t last_progress=0;
     do{
         int k=bytes-done>BLOCK-offset?BLOCK-offset:(int)(bytes-done);
         if(fd<0)memcpy(buf+offset,payload+done,k);
@@ -310,6 +355,11 @@ static bool send_data(unsigned code,int fd,uint32_t bytes,uint32_t *handle){
         int n=k+offset;
         if(bulk(out,n)!=n)return false;
         done+=k;offset=0;
+        if(fd>=0 && done/(4u*1024*1024)>last_progress){
+            last_progress=done/(4u*1024*1024);
+            snprintf(E.message,sizeof E.message,"MTP → телефон: %.1f / %.1f МиБ",done/1048576.0,bytes/1048576.0);
+            ui_render();
+        }
     }while(done<bytes);
     if(packet && (bytes+12)%packet==0 && bulk(out,0)!=0)return false;
     int n=receive();
@@ -341,9 +391,9 @@ static void upload_file(void){
     if(!name_free(name)){strcpy(E.message,"Имя занято или список неполный");return;}
     int fd=open(sending,O_RDONLY|O_NOFOLLOW|O_NONBLOCK);
     struct stat st;
-    if(fd<0 || file_info(fd,&st) || !S_ISREG(st.st_mode) || st.st_size<0 || st.st_size>32*1024*1024){
+    if(fd<0 || file_info(fd,&st) || !S_ISREG(st.st_mode) || st.st_size<0 || (uint64_t)st.st_size>MTP_MAX_OBJECT){
         if(fd>=0)close(fd);
-        strcpy(E.message,"Нужен доступный файл до 32 МиБ");return;
+        strcpy(E.message,"Нужен доступный файл до предела объекта MTP (4 ГиБ)");return;
     }
     memset(payload,0,600);
     int len=wire_name(name,payload+52);
@@ -398,10 +448,10 @@ void phone_key(uint32_t key){
         depth++;
         if(!listing())stop_error();
     }else if(sending[0])strcpy(E.message,"Выберите папку назначения и нажмите OPTIONS / F9");
-    else if(sizes[r]>32u*1024*1024)strcpy(E.message,"Пробный импорт ограничен 32 МиБ на файл");
+    else if(sizes[r]==UINT32_MAX)strcpy(E.message,"Телефон не сообщил размер файла; выберите другой файл");
     else if(confirm==r)take_file();
     else{
         confirm=r;
-        snprintf(E.message,sizeof E.message,"X  Импорт в /data/PS4IMPORT  (%u байт)    Круг  Отмена",sizes[r]);
+        snprintf(E.message,sizeof E.message,"X  Импорт MTP (%u байт), при отказе /data — USB    Круг  Отмена",sizes[r]);
     }
 }

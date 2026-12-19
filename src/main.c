@@ -23,18 +23,28 @@
 static int keyboard=-1;
 static bool keyboard_ready;
 static OrbisKeyboardData last_keys;
+static int keyboard_error;
 
 static void keyboard_connect(void) {
     int user;
-    if (keyboard_ready && keyboard<0 && !sceUserServiceGetInitialUser(&user))
+    if (keyboard_ready && keyboard<0 && !sceUserServiceGetInitialUser(&user)) {
         keyboard=sceKeyboardOpen(user,0,0,NULL);
+        if(keyboard<0 && keyboard_error!=keyboard){
+            keyboard_error=keyboard;
+            log_msg("KeyboardOpen user=%d: 0x%08X",user,(unsigned)keyboard);
+        }
+        if(keyboard>=0){keyboard_error=0;log_msg("Keyboard: подключена (handle %d)",keyboard);}
+    }
 }
 
 static void keyboard_init(void) {
     int code=sceSysmoduleIsLoaded(ORBIS_SYSMODULE_KEYBOARD);
     if(code!=0) code=sceSysmoduleLoadModule(ORBIS_SYSMODULE_KEYBOARD);
     if(!code) code=sceKeyboardInit();
-    if(code){ log_msg("Keyboard: 0x%08X",(unsigned)code); return; }
+    if(code){
+        if(keyboard_error!=code){keyboard_error=code;log_msg("KeyboardInit: 0x%08X",(unsigned)code);}
+        return;
+    }
     keyboard_ready=true;
     keyboard_connect();
 }
@@ -68,8 +78,8 @@ static uint32_t key_action(const OrbisKeyboardData *keys) {
             if(explorer.open && (keys->mods & (ORBIS_KEYBOARD_MOD_LEFT_CTRL|ORBIS_KEYBOARD_MOD_RIGHT_CTRL)))
                 action=ORBIS_PAD_BUTTON_SQUARE;
             break;
-        case ORBIS_KEYBOARD_KEY_F4: if(explorer.open || ui_get_state()->choosing)action=ORBIS_PAD_BUTTON_R1;break;
-        case ORBIS_KEYBOARD_KEY_F3: if(explorer.open)action=ORBIS_PAD_BUTTON_L1;break;
+        case ORBIS_KEYBOARD_KEY_F4: action=ORBIS_PAD_BUTTON_R1;break;
+        case ORBIS_KEYBOARD_KEY_F3: action=ORBIS_PAD_BUTTON_L1;break;
         case ORBIS_KEYBOARD_KEY_F2:
             action=ORBIS_PAD_BUTTON_SQUARE;
             break;
@@ -84,23 +94,52 @@ static uint32_t key_action(const OrbisKeyboardData *keys) {
 }
 
 static uint32_t keyboard_poll(unsigned ticks) {
+    if(!keyboard_ready && ticks%300==299)keyboard_init();
     if(keyboard<0 && ticks%180==179) keyboard_connect();
     if(keyboard<0) return 0;
     OrbisKeyboardData keys={0};
-    if(sceKeyboardReadState(keyboard,&keys)<0){
+    int rc=sceKeyboardReadState(keyboard,&keys);
+    if(rc<0){
+        log_msg("KeyboardReadState: 0x%08X",(unsigned)rc);
         sceKeyboardClose(keyboard);
         keyboard=-1;
         memset(&last_keys,0,sizeof last_keys);
         return 0;
     }
-    return key_action(&keys);
+    uint32_t action=key_action(&keys);
+    if(action)log_msg("Keyboard key=%u mods=%u action=0x%08X",keys.nkeys?keys.keycodes[0]:0,keys.mods,action);
+    return action;
 }
 
 static void list_slots(UiState *state) {
     state->selected_slot = 0;
+    state->stock_backup_count=state->menu_index==IMPORT_USB?stock_backup_count(state->usb_path):0;
     state->backup_slot_count = state->menu_index == IMPORT_USB
         ? usb_slots(state->usb_path, state->backup_slots, MAX_BACKUP_SLOTS)
         : state->usb_backup ? 0 : scan_backups(BACKUP_DIR, state->backup_slots, MAX_BACKUP_SLOTS);
+}
+
+static bool refresh_usb(UiState *state) {
+    char previous[64];
+    snprintf(previous,sizeof previous,"%s",state->usb_path);
+    state->usb_count=list_usb_mounts(state->usb_mounts,8);
+    state->selected_usb=0;
+    for(int i=0;i<state->usb_count;i++)
+        if(!strcmp(previous,state->usb_mounts[i])){state->selected_usb=i;break;}
+    snprintf(state->usb_path,sizeof state->usb_path,"%s",
+             state->usb_count?state->usb_mounts[state->selected_usb]:"");
+    return strcmp(previous,state->usb_path)!=0;
+}
+
+static void scan_drive(UiState *state);
+static void select_usb(UiState *state,int step) {
+    if(!state->usb_count){snprintf(state->status,sizeof state->status,"USB не найден: подключите накопитель и нажмите △ / F5");return;}
+    state->selected_usb=(state->selected_usb+state->usb_count+step)%state->usb_count;
+    snprintf(state->usb_path,sizeof state->usb_path,"%s",state->usb_mounts[state->selected_usb]);
+    state->preview_ok=false;
+    list_slots(state);
+    if(!state->writable || state->usb_backup)scan_drive(state);
+    log_msg("USB выбран: %s (%d/%d)",state->usb_path,state->selected_usb+1,state->usb_count);
 }
 
 static void scan_drive(UiState *state) {
@@ -134,7 +173,7 @@ static void scan_drive(UiState *state) {
 static void refresh(UiState *state) {
     state->status[0] = 0;
     state->failed = false;
-    find_usb_mount(state->usb_path, sizeof(state->usb_path));
+    refresh_usb(state);
     scan_drive(state);
     if (state->usb_path[0]) log_msg("USB: %s", state->usb_path);
     if (state->writable) log_msg("%s: запись и размер 1 Б проверены",state->backup_store);
@@ -447,6 +486,19 @@ static void choose_categories(UiState *s,uint32_t buttons){
 }
 
 static void handle_input(UiState *state, uint32_t buttons) {
+    if(state->stock_preview){
+        if(buttons & (ORBIS_PAD_BUTTON_CIRCLE|ORBIS_PAD_BUTTON_CROSS|ORBIS_PAD_BUTTON_OPTIONS)){
+            state->stock_preview=false;
+            browse(state->stock.folder);
+        }else if(view.count){
+            int step=(buttons&ORBIS_PAD_BUTTON_DOWN)?1:(buttons&ORBIS_PAD_BUTTON_UP)?-1:
+                     (buttons&ORBIS_PAD_BUTTON_RIGHT)?7:(buttons&ORBIS_PAD_BUTTON_LEFT)?-7:0;
+            state->cursor+=step;
+            if(state->cursor<0)state->cursor=0;
+            if(state->cursor>=view.count)state->cursor=view.count-1;
+        }
+        ui_render();return;
+    }
     if(state->preview){
         if(buttons & ORBIS_PAD_BUTTON_CIRCLE){
             state->preview=false;
@@ -503,6 +555,42 @@ static void handle_input(UiState *state, uint32_t buttons) {
         return;
     }
     state->status[0] = 0;
+    if(state->stock_browse && explorer.open){
+        if(buttons & ORBIS_PAD_BUTTON_TRIANGLE){
+            explorer.open=false;state->stock_browse=false;
+        }else if(buttons & ORBIS_PAD_BUTTON_OPTIONS ||
+                 (buttons & ORBIS_PAD_BUTTON_CROSS && explorer.count &&
+                  !explorer.items[explorer.row].dir)){
+            const char *path=(buttons & ORBIS_PAD_BUTTON_OPTIONS)?explorer.cwd:explorer.items[explorer.row].path;
+            if(stock_inspect(path,&state->stock)){
+                state->stock_preview=true;state->cursor=0;explorer.open=false;
+                log_msg("Штатная копия %s: %u частей, %llu байт, пропущено %u, нечитабельно %u",
+                        state->stock.folder,state->stock.parts,(unsigned long long)state->stock.bytes,
+                        state->stock.missing,state->stock.unreadable);
+            }else snprintf(explorer.message,sizeof explorer.message,
+                           "Штатная копия не найдена: %s (%d)",error_name(errno),errno);
+        }else browse_key(buttons);
+        if(!explorer.open && !state->stock_preview)state->stock_browse=false;
+        ui_render();return;
+    }
+    if(!state->choosing && !explorer.open && state->menu_index==IMPORT_USB &&
+       (buttons & ORBIS_PAD_BUTTON_SQUARE)){
+        if(!state->usb_path[0])snprintf(state->status,sizeof state->status,"Выберите USB и нажмите □ / F2");
+        else{
+            char folder[128];
+            snprintf(folder,sizeof folder,"%s/PS4/EXPORT/BACKUP",state->usb_path);
+            browse(folder);
+            if(!explorer.open)browse(state->usb_path);
+            state->stock_browse=explorer.open;
+        }
+        ui_render();return;
+    }
+    if(!state->choosing && !explorer.open && (state->menu_index==ARCHIVE || state->menu_index==IMPORT_USB) &&
+       (buttons & (ORBIS_PAD_BUTTON_L1|ORBIS_PAD_BUTTON_R1))){
+        refresh_usb(state);
+        select_usb(state,(buttons & ORBIS_PAD_BUTTON_L1)?-1:1);
+        ui_render();return;
+    }
     if(explorer.open && !phone_active() && (buttons&ORBIS_PAD_BUTTON_R1)){
         browse_key(ORBIS_PAD_BUTTON_R1);
     }else if(explorer.open && phone_active()){
@@ -582,6 +670,10 @@ static void handle_input(UiState *state, uint32_t buttons) {
         state->update_confirm=false;
         state->menu_index=CREATE;
         list_slots(state);
+    } else if (state->menu_index == PHONE && (buttons & ORBIS_PAD_BUTTON_CROSS)) {
+        browse("/");
+        if(explorer.open)phone_start();
+        else snprintf(state->status,sizeof state->status,"Проводник недоступен для MTP");
     } else if ((state->menu_index == FILES && (buttons & ORBIS_PAD_BUTTON_CROSS)) ||
                (state->menu_index <= FILES && (buttons & ORBIS_PAD_BUTTON_LEFT))) {
         browse("/");
@@ -629,11 +721,11 @@ static void handle_input(UiState *state, uint32_t buttons) {
 
 int main(void) {
     if (!ui_init()) {
-        notify_ps4("PS4 Custom Backup 01.29: VideoOut initialization failed");
+        notify_ps4("PS4 Custom Backup 01.30: VideoOut initialization failed");
         return 1;
     }
     UiState *state = ui_get_state();
-    log_msg("Интерфейс запущен: 01.29");
+    log_msg("Интерфейс запущен: 01.30");
     /* Run before UserService, Pad and source scanning. UI is ready for diagnostics. */
     ui_render();
     int trust_result = update_trust_prepare();
@@ -696,14 +788,12 @@ int main(void) {
         }
         if(key){ state->keyboard=true; handle_input(state,key); }
         if (++ticks % 180 == 0) {
-            char usb[64];
-            find_usb_mount(usb, sizeof(usb));
-            if (strcmp(usb, state->usb_path)) {
-                snprintf(state->usb_path, sizeof(state->usb_path), "%s", usb);
+            if (refresh_usb(state)) {
                 if(state->preview && state->archived) state->preview_ok=false;
-                if (state->menu_index == IMPORT_USB && !state->preview) list_slots(state);
+                if(state->usb_backup || !state->writable)scan_drive(state);
+                else if ((state->menu_index == ARCHIVE || state->menu_index==IMPORT_USB) && !state->preview) list_slots(state);
                 if (!state->result_open) state->status[0] = 0;
-                log_msg("USB: %s", usb[0] ? usb : "отключён");
+                log_msg("USB: %s", state->usb_path[0] ? state->usb_path : "отключён");
                 ui_render();
             }
         }
