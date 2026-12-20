@@ -534,15 +534,27 @@ static void draw_preview(void){
     const char *hint=state.archived?"Перенос архива не применяет данные к системе":"Пути внутри архива. Вправо и влево меняют страницу";
     if(view.total>(unsigned)view.count) hint="Список сокращён. Итоговый размер учитывает все файлы";
     if(state.archived && state.preview_ok && state.menu_index==IMPORT_USB){
-        snprintf(buf,sizeof buf,"Совпадает: %u   Конфликт: %u   Отсутствует: %u   Неизвестно: %u",
+        snprintf(buf,sizeof buf,"Файлы на PS4: %u совпадают, %u отличаются, %u отсутствуют, %u не проверено. Это не сравнение архивов.",
                  view.duplicate,view.conflict,view.missing,view.unknown);
         hint=buf;
     }
     if(state.archived && view.legacy) hint="Архив V2 без исходной SHA-256. Полнота данных неизвестна";
     if(!state.preview_ok) hint="Сбой проверки архива. Перенос недоступен";
+    if(state.archived && state.preview_ok && view.offer!=OFFER_NONE){
+        label(116,926,1790,0,state.failed?0xffffda9f:AQUA,state.status);
+        if(view.offer==OFFER_FOLDER)
+            snprintf(buf,sizeof buf,"OPTIONS / F9  Перенести в %s     Круг / Esc  Отмена",
+                     local_archive(!state.secondary_archive));
+        else
+            snprintf(buf,sizeof buf,"OPTIONS / F9  Сохранить под другим номером     Круг / Esc  Оставить как есть");
+        label(116,997,1790,0,WHITE,buf);
+        return;
+    }
     if(state.transfer_confirm){
         label(116,926,1790,0,0xffffda9f,state.status);
-        label(116,997,1790,0,WHITE,"Диск может заполниться. OPTIONS / F9  Продолжить     Круг / Esc  Отмена");
+        snprintf(buf,sizeof buf,"Диск может заполниться. OPTIONS / F9  Продолжить в %s     Круг / Esc  Отмена",
+                 state.menu_index==IMPORT_USB?local_archive(state.secondary_archive):state.usb_path);
+        label(116,997,1790,0,WHITE,buf);
         return;
     }
     label(116,926,1790,0,AQUA,hint);
@@ -754,7 +766,7 @@ static void compose(void) {
     memcpy(screen,backdrop,sizeof(screen));
     layers(143,102,AQUA);
     label(200,114,965,1,WHITE,"PS4 Custom Backup");
-    label(542,112,800,0,ICE,"01.35");
+    label(542,112,800,0,ICE,"01.36");
     if (state.active_user_name[0]) label(1020,112,1430,0,ICE,state.active_user_name);
     bool connected = state.usb_path[0] != 0;
     dot(1517,103,7,connected ? 0xff5dffd7 : 0xffffcd83);

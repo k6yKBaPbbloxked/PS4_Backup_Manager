@@ -40,7 +40,8 @@ const char *scan_message(int i);
 bool item_info_only(int i);
 #define VIEW_LIMIT 4096
 typedef struct { char path[1024]; uint64_t bytes; } ViewFile;
-typedef struct { ViewFile rows[VIEW_LIMIT]; char root[256]; int count; unsigned total; uint64_t bytes; bool active,legacy; unsigned duplicate,conflict,missing,unknown; } Preview;
+enum TransferOffer { OFFER_NONE, OFFER_FOLDER, OFFER_SEPARATE };
+typedef struct { enum TransferOffer offer; ViewFile rows[VIEW_LIMIT]; char root[256]; int count; unsigned total; uint64_t bytes; bool active,legacy; unsigned duplicate,conflict,missing,unknown; } Preview;
 extern Preview view;
 void view_begin(void);
 void view_add(const char *prefix,const char *suffix,uint64_t size);
@@ -82,6 +83,8 @@ typedef struct {
 bool stock_inspect(const char *path, StockSummary *summary);
 bool usb_backup_base(const char *usb, char *out, size_t cap);
 enum TransferResult { TRANSFER_ERROR=-1, TRANSFER_DONE, TRANSFER_DUPLICATE, TRANSFER_CONFIRM };
+// Only OPTIONS / F9 accepts an offer. This never confirms unknown disk space.
+bool accept_transfer_offer(bool *secondary);
 enum TransferResult transfer_slot(const char *usb, const char *name, bool importing,
                                   bool secondary, bool confirmed, char message[160]);
 #endif

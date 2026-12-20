@@ -76,14 +76,24 @@ int main(void){
  FILE *check=fopen(f,"rb");assert(check && fgetc(check)=='A');fclose(check);
  put(f,"abcdef");
  assert(!mkdir(SECONDARY_ARCHIVE,0700));
+ assert(view_archive("usb",slots[0],true,false));
+ bool secondary=false;
+ assert(!accept_transfer_offer(&secondary)); // a new review clears earlier offers
  if(geteuid()!=0){
    assert(!chmod(BACKUP_DIR,0000) && !chmod(SECONDARY_ARCHIVE,0000));
    assert(transfer_slot("usb",slots[0],true,false,false,msg)==TRANSFER_ERROR);
-   assert(strstr(msg,"EACCES") && strstr(msg,BACKUP_DIR));
-   assert(view_archive("usb",slots[0],true,true));
-   assert(transfer_slot("usb",slots[0],true,true,false,msg)==TRANSFER_ERROR);
-   assert(strstr(msg,"EACCES") && strstr(msg,SECONDARY_ARCHIVE));
-   assert(!chmod(BACKUP_DIR,0700) && !chmod(SECONDARY_ARCHIVE,0700));
+   assert(view.offer==OFFER_NONE && strstr(msg,"Обе папки"));
+   assert(!chmod(SECONDARY_ARCHIVE,0700));
+   assert(transfer_slot("usb",slots[0],true,false,false,msg)==TRANSFER_ERROR);
+   assert(strstr(msg,"EACCES") && strstr(msg,BACKUP_DIR) && view.offer==OFFER_FOLDER);
+   assert(!scan_backups(SECONDARY_ARCHIVE,(char[2][64]){{0}},2));
+   assert(accept_transfer_offer(&secondary) && secondary && !accept_transfer_offer(&secondary));
+   assert(transfer_slot("usb",slots[0],true,secondary,false,msg)==TRANSFER_CONFIRM);
+   assert(!chmod(SECONDARY_ARCHIVE,0000) && !chmod(BACKUP_DIR,0700));
+   assert(transfer_slot("usb",slots[0],true,secondary,true,msg)==TRANSFER_ERROR);
+   assert(strstr(msg,"EACCES") && strstr(msg,SECONDARY_ARCHIVE) && view.offer==OFFER_NONE);
+   assert(!chmod(SECONDARY_ARCHIVE,0700));
+   puts("PASS: EACCES offers alternate once, both denied, space confirmation independent");
  }
  assert(view_archive("usb",slots[0],true,true));
  char alt[1024];snprintf(alt,sizeof alt,"%s/%s",SECONDARY_ARCHIVE,slots[0]);
@@ -96,14 +106,54 @@ int main(void){
  put(source_file,"ABCDEF");
  assert(transfer_slot("usb",slots[0],true,true,true,msg)==TRANSFER_ERROR && !path_exists(alt));
  put(source_file,"abcdef");
+ if(geteuid()!=0){
+   secondary=false;
+   assert(view_archive("usb",slots[0],true,false));
+   assert(!chmod(BACKUP_DIR,0000));
+   assert(transfer_slot("usb",slots[0],true,false,false,msg)==TRANSFER_ERROR);
+   assert(view.offer==OFFER_FOLDER && accept_transfer_offer(&secondary) && secondary);
+   assert(transfer_slot("usb",slots[0],true,secondary,false,msg)==TRANSFER_CONFIRM && !path_exists(alt));
+ }
  assert(transfer_slot("usb",slots[0],true,true,true,msg)==TRANSFER_DONE);
+ if(geteuid()!=0)assert(!chmod(BACKUP_DIR,0700));
  unknown=0;
  assert(view_archive("",slots[0],false,true));
  assert(transfer_slot("usb",slots[0],false,true,false,msg)==TRANSFER_DUPLICATE);
  assert(view_archive("usb",slots[0],true,true));
+ assert(transfer_slot("usb",slots[0],true,true,false,msg)==TRANSFER_DUPLICATE);
+ assert(view.offer==OFFER_SEPARATE && strstr(msg,"SHA-256") && strstr(msg,slots[0]));
+ secondary=true;
+ assert(accept_transfer_offer(&secondary) && secondary);
+ unknown=1;
+ assert(transfer_slot("usb",slots[0],true,true,false,msg)==TRANSFER_CONFIRM);
+ char other[1100];snprintf(other,sizeof other,"%s/%.14s%s",SECONDARY_ARCHIVE,slots[0],!strcmp(slots[0]+14,"00")?"01":"00");
+ assert(!path_exists(other));
+ assert(!mkdir(other,0700));
+ assert(transfer_slot("usb",slots[0],true,true,true,msg)==TRANSFER_ERROR);
+ assert(!rmdir(other)); // no files written to a slot claimed during the prompt
+ unknown=0;
+ assert(view_archive("usb",slots[0],true,true));
+ assert(transfer_slot("usb",slots[0],true,true,false,msg)==TRANSFER_DUPLICATE);
+ assert(accept_transfer_offer(&secondary));
+ assert(transfer_slot("usb",slots[0],true,true,false,msg)==TRANSFER_DONE);
+ assert(strstr(msg,other) && view_archive("",strrchr(other,'/')+1,false,true));
+ char found[4][64];
+ assert(scan_backups(SECONDARY_ARCHIVE,found,4)==2);
+ assert(view_archive("usb",slots[0],true,true));
  char m[1100];snprintf(m,sizeof m,"%s/manifest.json",alt);
  assert(!unlink(m));
  assert(transfer_slot("usb",slots[0],true,true,false,msg)==TRANSFER_ERROR && !path_exists(m));
+ assert(view.offer==OFFER_SEPARATE && accept_transfer_offer(&secondary));
+ assert(transfer_slot("usb",slots[0],true,true,false,msg)==TRANSFER_DONE && !path_exists(m));
+ assert(scan_backups(SECONDARY_ARCHIVE,found,4)==2);
+ assert(view_archive("",slots[0],false,false));
+ assert(transfer_slot("usb",slots[0],false,false,false,msg)==TRANSFER_DUPLICATE);
+ secondary=false;
+ assert(accept_transfer_offer(&secondary));
+ assert(transfer_slot("usb",slots[0],false,false,false,msg)==TRANSFER_DONE);
+ assert(usb_slots("usb",found,4)==2);
+ assert(view_archive("usb",strrchr(other,'/')+1,true,false));
+ puts("PASS: keep both on PS4 and USB, SHA-256, incomplete destination preserved, occupied number after prompt");
  puts("PASS: same-console USB round trip, duplicate, conflict, EACCES, alternate folder, changed source, unknown vs zero space, incomplete folder");
  assert(!unlink("user/app/CUSA00123/app.pkg"));assert(backup_create(BACKUP_DIR,&o)<0);
  assert(!mkdir_p("user/home/01/savedata_meta/CUSA00123",0700));put("user/home/01/savedata_meta/CUSA00123/icon","meta");
