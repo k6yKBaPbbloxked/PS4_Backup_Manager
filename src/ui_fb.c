@@ -189,7 +189,7 @@ static void menu(void) {
     const char *details[] = {"Выбрать категории данных",
                              "Добавить файлы и папки", "Передать файлы по USB с Android", "Скопировать архив на флешку", "Перенести архив без установки", "Последние события и ошибки", "Проверить версию на GitHub"};
     for (int i=0;i<MAX_MENU_ITEMS;++i){
-        int y = 292+i*90;
+        int y = 276+i*86;
         bool selected = i == state.menu_index;
         box(116,y,752,81,selected ? WHITE : 0xff00133f,selected ? 248 : 115);
         if (selected) box(116,y,8,81,AQUA,256);
@@ -208,7 +208,7 @@ static void panel(void) {
     char text[240];
     bool connected = state.writable;
     if (state.busy) {
-        label(972,433,1800,2,WHITE,"Обработка данных");
+        label(972,433,1800,2,WHITE,state.update_downloading?"Обновление":"Обработка данных");
         double fraction = state.bytes_total ? (double)state.bytes_done/state.bytes_total : 0;
         if (fraction > 1) fraction = 1;
         snprintf(text,sizeof(text),"%.0f%%     %.1f МБ",fraction*100,state.bytes_done/1048576.0);
@@ -318,7 +318,7 @@ static void footer(void) {
         box(116,949,(int)(1688*fraction),10,AQUA,256);
         char progress[192];
         if (state.bytes_total)
-            snprintf(progress,sizeof progress,"Обновление: %.0f%%  ·  %.1f / %.1f МБ  ·  %s",
+            snprintf(progress,sizeof progress,"Обновление: %.0f%%    %.1f / %.1f МБ    %s",
                      fraction*100,state.bytes_done/1048576.0,state.bytes_total/1048576.0,state.current_item);
         else snprintf(progress,sizeof progress,"Обновление: %s",state.current_item);
         label(116,1004,1800,0,WHITE,progress);
@@ -332,6 +332,12 @@ static void footer(void) {
         label(116,997,1800,0,WHITE,state.menu_index==IMPORT_USB?
               "X / Enter  Просмотр    OPTIONS / F9  Папка PS4    F2 / Квадрат  .dat    F5  Обновить    Круг / Esc  Назад":
               "X / Enter  Просмотр    OPTIONS / F9  Папка PS4    F2 / Квадрат  Журнал    F5  Обновить    Круг / Esc  Назад");
+        return;
+    }
+    if (state.menu_index==UPDATE) {
+        label(116,997,1800,0,WHITE,state.update_confirm ?
+              "OPTIONS / F9  Установить    Круг / Esc  Отменить" :
+              "X / Enter  Проверить версию    Квадрат / F2  Журнал    Круг / Esc  Назад");
         return;
     }
     if(state.keyboard){
@@ -748,7 +754,7 @@ static void compose(void) {
     memcpy(screen,backdrop,sizeof(screen));
     layers(143,102,AQUA);
     label(200,114,965,1,WHITE,"PS4 Custom Backup");
-    label(542,112,800,0,ICE,"01.34");
+    label(542,112,800,0,ICE,"01.35");
     if (state.active_user_name[0]) label(1020,112,1430,0,ICE,state.active_user_name);
     bool connected = state.usb_path[0] != 0;
     dot(1517,103,7,connected ? 0xff5dffd7 : 0xffffcd83);
@@ -799,7 +805,8 @@ static void compose(void) {
     label(114,245,1790,3,WHITE,"Резервное копирование");
     menu();
     panel();
-    if(state.menu_index==UPDATE && !state.status[0]) label(116,915,1788,0,AQUA,state.update_confirm?"PKG проверен. OPTIONS / F9 — установить; Круг — отменить":"X / Enter — загрузить релиз GitHub и проверить SHA-256");
+    if(state.update_downloading){ footer(); return; }
+    if(state.menu_index==UPDATE && !state.status[0]) label(116,915,1788,0,AQUA,state.update_confirm?"OPTIONS / F9 - установить    Круг / Esc - отменить":"Новый PKG загрузится после проверки версии. Установка по подтверждению.");
     else if (state.pad_missing && !state.keyboard && !state.status[0]) label(116,915,1788,0,0xffffd6a0,"Используйте клавиатуру или DualShock 4");
     else if (state.status[0]) label(116,915,1788,0,state.failed ? 0xffffd6a0 : AQUA,state.status);
     else if (!state.busy && state.menu_index == CREATE) {

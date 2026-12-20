@@ -12,6 +12,8 @@ cc -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -no-pie -Itests -Iincl
 ASAN_OPTIONS=detect_leaks=0 "$tmp/update-test"
 cc -O1 -Wall -Wextra -Werror -Iinclude tests/update_version.c -o "$tmp/update-version"
 "$tmp/update-version"
+cc -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -no-pie -ffunction-sections -Wl,--gc-sections -Itests -Iinclude -DUPDATE_DIR1=\"$tmp/stage\" -DUPDATE_DIR2=\"$tmp/stage2\" -DUSB_MOUNT_PREFIX=\"$tmp/usb\" tests/update_download.c src/integrity.c -o "$tmp/download"
+ASAN_OPTIONS=detect_leaks=0 "$tmp/download"
 sed -i "s|#define BACKUP_DIR .*|#define BACKUP_DIR \"$tmp/out\"|;s/4240000000ULL/8388608ULL/" "$tmp/include/fs_utils.h"
 sed -i "s|#define SECONDARY_ARCHIVE .*|#define SECONDARY_ARCHIVE \"$tmp/alternate\"|" "$tmp/include/backup_engine.h"
 sed -i "s|#define IMPORT_ROOT .*|#define IMPORT_ROOT \"$tmp/import\"|" "$tmp/include/backup_engine.h"
