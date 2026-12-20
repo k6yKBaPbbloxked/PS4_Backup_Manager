@@ -669,11 +669,15 @@ static void handle_input(UiState *state, uint32_t buttons) {
     } else if(state->menu_index==UPDATE && (buttons & ORBIS_PAD_BUTTON_CROSS)){
         state->busy=true;
         state->update_downloading=true;
+        state->update_confirm=false;
+        state->status[0]=0;
+        state->failed=false;
         ui_set_progress("Обновление","Подключение к GitHub",0,0);
         int rc=update_pkg_download(state->update_path,sizeof state->update_path);
         state->busy=false;
         state->update_downloading=false;
         if(rc<0){
+            state->failed=true;
             if((unsigned)rc==0x80431073)
                 snprintf(state->status,sizeof state->status,"HTTPS: заголовок ответа слишком велик (0x%08X)",(unsigned)rc);
             else if((unsigned)rc==0x8095f00c)
@@ -681,18 +685,24 @@ static void handle_input(UiState *state, uint32_t buttons) {
             else if(rc==-19)
                 snprintf(state->status,sizeof state->status,"Набор CA недоступен. Проверьте /app0/ca-bundle.pem");
             else if(rc==-14)
-                snprintf(state->status,sizeof state->status,"Нет места для PKG: /data/pkg, /data/nexHEN/pkgs, USB");
-            else snprintf(state->status,sizeof state->status,"Загрузка релиза GitHub: ошибка %d",rc);
+                snprintf(state->status,sizeof state->status,"Нет доступа на запись PKG: /data/pkg, /data/nexHEN/pkgs, USB");
+            else if(rc==-15 || rc==-16)
+                snprintf(state->status,sizeof state->status,"Проверка PKG не пройдена (%d)",rc);
+            else if(rc==-5 || rc==-3)
+                snprintf(state->status,sizeof state->status,"Размер PKG не совпадает с релизом (%d)",rc);
+            else if(rc==-4 || rc==-17)
+                snprintf(state->status,sizeof state->status,"Ошибка записи PKG (%d)",rc);
+            else snprintf(state->status,sizeof state->status,"Обновление: ошибка 0x%08X. См. журнал",(unsigned)rc);
             log_msg("Загрузка PKG с GitHub: 0x%08X (%d)",(unsigned)rc,rc);
             state->update_confirm=false;
-            notify_ps4("Ошибка загрузки обновления (%d)",rc);
+            notify_ps4("%s",state->status);
         }else if(rc==2){
             state->update_confirm=false;
-            snprintf(state->status,sizeof state->status,"Уже установлена новая версия");
-            notify_ps4("Уже установлена новая версия");
+            snprintf(state->status,sizeof state->status,"Уже установлена последняя версия");
+            notify_ps4("Уже установлена последняя версия");
         }else{
             state->update_confirm=true;
-            snprintf(state->status,sizeof state->status,"PKG проверен: %s / OPTIONS — установить",state->update_path);
+            snprintf(state->status,sizeof state->status,"PKG проверен: %s / OPTIONS / F9 - установить",state->update_path);
         }
     } else if(state->menu_index==UPDATE && state->update_confirm && (buttons & ORBIS_PAD_BUTTON_OPTIONS)){
         int rc=update_pkg_install(state->update_path);
@@ -758,11 +768,11 @@ static void handle_input(UiState *state, uint32_t buttons) {
 
 int main(void) {
     if (!ui_init()) {
-        notify_ps4("PS4 Custom Backup 01.34: VideoOut initialization failed");
+        notify_ps4("PS4 Custom Backup 01.35: VideoOut initialization failed");
         return 1;
     }
     UiState *state = ui_get_state();
-    log_msg("Интерфейс запущен: 01.34");
+    log_msg("Интерфейс запущен: 01.35");
     /* Run before UserService, Pad and source scanning. UI is ready for diagnostics. */
     ui_render();
     int trust_result = update_trust_prepare();
