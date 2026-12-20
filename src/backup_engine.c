@@ -51,9 +51,15 @@ Preview view;
 static char reviewed_hash[65];
 static unsigned char reviewed_manifest[32];
 static bool reviewed_secondary, reviewed_import;
+static bool switched_folder, separate_copy;
+static char extra_name[17];
 const char *local_archive(bool secondary){return secondary ? SECONDARY_ARCHIVE : BACKUP_DIR;}
 void view_begin(void){
     reviewed_hash[0]=0;
+    view.offer=OFFER_NONE;
+    switched_folder=separate_copy=false;
+    extra_name[0]=0;
+    view.duplicate=view.conflict=view.missing=view.unknown=0;
     view.count=0;view.total=0;view.bytes=0;view.active=true;view.root[0]=0;
 }
 void view_add(const char *prefix,const char *suffix,uint64_t size){
@@ -1187,21 +1193,71 @@ static enum TransferResult transfer_error(char *message,const char *reason){
 }
 static enum TransferResult storage_error(char *message,const char *path,const char *op,int code){
     snprintf(message,160,"%s (%d) / %s / %s",error_name(code),code,op,path);
-    log_msg("%s (%d) / %s / %s",error_name(code),code,op,path);
     return TRANSFER_ERROR;
+}
+
+// Offer a different local destination only before creating the slot. Never
+// redirect an import onto the source USB or switch after a partial write.
+static enum TransferResult target_error(char *message,const char *path,const char *op,int code){
+    if(reviewed_import && !switched_folder && !separate_copy &&
+       (code==EACCES || code==EPERM || code==EROFS)){
+        const char *other=local_archive(!reviewed_secondary);
+        struct stat st;
+        int rc=readable_info(other,&st);
+        if((!rc && S_ISDIR(st.st_mode)) || (rc && errno==ENOENT)){
+            view.offer=OFFER_FOLDER;
+            snprintf(message,160,"Нет доступа к %.70s (%s %d, %s)",path,error_name(code),code,op);
+            return TRANSFER_ERROR;
+        }else{
+            int reason=rc?errno:ENOTDIR;
+            log_msg("%s (%d) / %s / %s",error_name(code),code,op,path);
+            log_msg("%s (%d) / open / %s",error_name(reason),reason,other);
+            return transfer_error(message,"Обе папки PS4 недоступны. Архив остался на USB. См. журнал");
+        }
+    }
+    return storage_error(message,path,op,code);
+}
+
+bool accept_transfer_offer(bool *secondary){
+    if(!secondary || *secondary!=reviewed_secondary || !reviewed_hash[0])return false;
+    if(view.offer==OFFER_FOLDER && reviewed_import && !switched_folder){
+        switched_folder=true;
+        reviewed_secondary=!reviewed_secondary;
+        *secondary=reviewed_secondary;
+    }else if(view.offer==OFFER_SEPARATE && !separate_copy){
+        separate_copy=true;
+    }else return false;
+    view.offer=OFFER_NONE;
+    return true;
+}
+
+// Preserve YYYYMMDD_HHMM_NN so the existing scanner can open either copy.
+static bool free_slot(const char *target,const char *name){
+    char path[1024],candidate[17];
+    struct stat st;
+    for(int i=0;i<100;i++){
+        snprintf(candidate,sizeof candidate,"%.14s%02d",name,i);
+        if(!strcmp(candidate,name))continue;
+        if(!join_path(path,target,candidate)){errno=ENAMETOOLONG;return false;}
+        if(!readable_info(path,&st))continue;
+        if(errno!=ENOENT)return false;
+        strcpy(extra_name,candidate);
+        return true;
+    }
+    errno=EEXIST;
+    return false;
 }
 
 enum TransferResult transfer_slot(const char *usb,const char *name,bool importing,
                                   bool secondary,bool confirmed,char message[160]){
     char base[128],src[1024],dst[1024],manifest[1024],temp[1024],final[1024];
+    view.offer=OFFER_NONE;
     const char *local=local_archive(secondary);
     if(!slot_name_ok(name) || !usb[0] || strlen(usb)>=64)
         return transfer_error(message,"Проверьте USB и откройте архив заново");
     if(!usb_base(usb,base,!importing))return storage_error(message,usb,"USB",errno);
     const char *target=importing?local:base;
-    if(!join_path(src,importing?base:local,name) || !join_path(dst,target,name) ||
-       !join_path(manifest,src,"manifest.json") || !join_path(temp,dst,".manifest.tmp") ||
-       !join_path(final,dst,"manifest.json"))
+    if(!join_path(src,importing?base:local,name) || !join_path(manifest,src,"manifest.json"))
         return transfer_error(message,"Слишком длинный путь архива");
     if(!reviewed_hash[0] || reviewed_secondary!=secondary || reviewed_import!=importing ||
        strcmp(view.root,src) || !directory(src))
@@ -1210,20 +1266,29 @@ enum TransferResult transfer_slot(const char *usb,const char *name,bool importin
     // Never create a missing mount or redirect an import back to USB.
     struct stat st;
     if(readable_info(target,&st)){
-        if(errno!=ENOENT || !importing)return storage_error(message,target,"open",errno);
-        if(mkdir(target,0700))return storage_error(message,target,"mkdir",errno);
-        if(readable_info(target,&st))return storage_error(message,target,"open",errno);
+        if(errno!=ENOENT || !importing)return target_error(message,target,"open",errno);
+        if(mkdir(target,0700))return target_error(message,target,"mkdir",errno);
+        if(readable_info(target,&st))return target_error(message,target,"open",errno);
     }
     if(!S_ISDIR(st.st_mode))return storage_error(message,target,"open",ENOTDIR);
+    if(separate_copy && !extra_name[0] && !free_slot(target,name)){
+        if(errno==EEXIST)return transfer_error(message,"Заняты все номера от 00 до 99. Запись отменена");
+        return storage_error(message,target,"open",errno);
+    }
+    if(!join_path(dst,target,separate_copy?extra_name:name) ||
+       !join_path(temp,dst,".manifest.tmp") || !join_path(final,dst,"manifest.json"))
+        return transfer_error(message,"Слишком длинный путь архива");
     bool exists=!readable_info(dst,&st);
-    if(!exists && errno!=ENOENT)return storage_error(message,dst,"open",errno);
+    if(!exists && errno!=ENOENT)return target_error(message,dst,"open",errno);
+    if(exists && separate_copy)
+        return transfer_error(message,"Свободный номер занят. Откройте архив заново");
     uint64_t meta,bytes,done=0;
     unsigned char fingerprint[32];
     if(!manifest_hash(manifest,fingerprint,&meta) || memcmp(fingerprint,reviewed_manifest,32))
         return transfer_error(message,"manifest.json изменён или недоступен. Повторите просмотр");
     if(!exists){
         int error=probe_write(target);
-        if(error)return storage_error(message,target,"write",error);
+        if(error)return target_error(message,target,"write",error);
         if(view.bytes>UINT64_MAX-meta)return transfer_error(message,"Слишком большой архив");
         uint64_t space=get_free_space(target),reserve=importing?1073741824ULL:0;
         int space_error=errno;
@@ -1243,15 +1308,16 @@ enum TransferResult transfer_slot(const char *usb,const char *name,bool importin
     if(!hash_size(src,actual,&bytes) || bytes!=view.bytes || strcmp(actual,reviewed_hash))
         return transfer_error(message,"Ошибка SHA-256 или архив изменился после просмотра");
     if(exists){
+        view.offer=OFFER_SEPARATE;
         if(!S_ISDIR(st.st_mode) || !manifest_hash(final,fingerprint,NULL))
             return transfer_error(message,"Имя занято или копия неполная. Перезапись отменена");
         if(memcmp(fingerprint,reviewed_manifest,32) || !verify_tree(dst,reviewed_hash))
             return transfer_error(message,"Имя совпало, содержимое отличается или повреждено. Запись отменена");
-        snprintf(message,160,"Архив уже есть %s. Файлы совпадают, перенос пропущен",importing?"на PS4":"на USB");
+        snprintf(message,160,"Архив совпадает по SHA-256. Перенос пропущен: %.74s",dst);
         return TRANSFER_DUPLICATE;
     }
     uint64_t total=meta+bytes;
-    if(mkdir(dst,0700))return storage_error(message,dst,"mkdir",errno);
+    if(mkdir(dst,0700))return target_error(message,dst,"mkdir",errno);
     if(!walk_slot(src,dst,0,&done,total) || done!=bytes){
         log_msg("Неполная папка %s",dst);
         return transfer_error(message,"Перенос прерван. Папка неполная, оригинал сохранён");
@@ -1263,7 +1329,7 @@ enum TransferResult transfer_slot(const char *usb,const char *name,bool importin
        !manifest_hash(temp,fingerprint,NULL) || memcmp(fingerprint,reviewed_manifest,32) ||
        !readable_info(final,&st) || errno!=ENOENT || rename(temp,final))
         return transfer_error(message,"Сбой записи manifest.json. Копия не завершена");
-    snprintf(message,160,"Архив скопирован в %s. Данные системы не изменены",target);
+    snprintf(message,160,"Архив проверен и скопирован: %.96s",dst);
     return TRANSFER_DONE;
 }
 

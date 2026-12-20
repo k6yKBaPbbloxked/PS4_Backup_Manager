@@ -106,9 +106,7 @@ static uint32_t keyboard_poll(unsigned ticks) {
         memset(&last_keys,0,sizeof last_keys);
         return 0;
     }
-    uint32_t action=key_action(&keys);
-    if(action)log_msg("Keyboard key=%u mods=%u action=0x%08X",keys.nkeys?keys.keycodes[0]:0,keys.mods,action);
-    return action;
+    return key_action(&keys);
 }
 
 static void list_slots(UiState *state) {
@@ -251,9 +249,9 @@ static void transfer(UiState *state) {
     state->busy=false;
     state->failed=result==TRANSFER_ERROR;
     state->transfer_confirm=result==TRANSFER_CONFIRM;
-    state->preview=state->transfer_confirm;
+    state->preview=state->transfer_confirm || view.offer!=OFFER_NONE;
     log_msg("%s",state->status);
-    if(state->transfer_confirm)return;
+    if(state->preview)return;
     state->disk_free_bytes=get_free_space(state->backup_store);
     notify_ps4("%s",state->status);
 }
@@ -515,14 +513,23 @@ static void handle_input(UiState *state, uint32_t buttons) {
     if(state->preview){
         if(buttons & ORBIS_PAD_BUTTON_CIRCLE){
             state->preview=false;
-            if(state->transfer_confirm)state->status[0]=0;
+            if(state->transfer_confirm || view.offer!=OFFER_NONE){
+                state->status[0]=0;
+                state->failed=false;
+                view.offer=OFFER_NONE;
+            }
             state->transfer_confirm=false;
             if(state->archived && !state->preview_ok) list_slots(state);
         }
         else if(buttons & (ORBIS_PAD_BUTTON_CROSS|ORBIS_PAD_BUTTON_OPTIONS)){
-            if(state->transfer_confirm && !(buttons & ORBIS_PAD_BUTTON_OPTIONS))return;
+            if(state->archived && state->preview_ok && (state->transfer_confirm || view.offer!=OFFER_NONE) &&
+               !(buttons & ORBIS_PAD_BUTTON_OPTIONS))return;
             if(!state->archived || (state->preview_ok && !state->usb_path[0])) state->preview=false;
             else if(state->preview_ok && state->usb_path[0] && !strcmp(state->usb_path,state->preview_usb)){
+                if(view.offer!=OFFER_NONE){
+                    if(!accept_transfer_offer(&state->secondary_archive))return;
+                    state->transfer_confirm=false;
+                }
                 state->preview=false;
                 transfer(state);
             }else{
@@ -768,11 +775,11 @@ static void handle_input(UiState *state, uint32_t buttons) {
 
 int main(void) {
     if (!ui_init()) {
-        notify_ps4("PS4 Custom Backup 01.35: VideoOut initialization failed");
+        notify_ps4("PS4 Custom Backup 01.36: VideoOut initialization failed");
         return 1;
     }
     UiState *state = ui_get_state();
-    log_msg("Интерфейс запущен: 01.35");
+    log_msg("Интерфейс запущен: 01.36");
     /* Run before UserService, Pad and source scanning. UI is ready for diagnostics. */
     ui_render();
     int trust_result = update_trust_prepare();
@@ -839,6 +846,7 @@ int main(void) {
                 if(state->preview && state->archived){
                     state->preview_ok=false;
                     state->transfer_confirm=false;
+                    view.offer=OFFER_NONE;
                 }
                 if(state->usb_backup || !state->writable)scan_drive(state);
                 else if ((state->menu_index == ARCHIVE || state->menu_index==IMPORT_USB) && !state->preview) list_slots(state);
