@@ -8,7 +8,7 @@ endif
 TITLE        := PS4 Custom Backup
 TITLE_ID     := CUSA99001
 CONTENT_ID   := IV0000-$(TITLE_ID)_00-CUSTOMBACKUP0000
-VERSION      := 01.36
+VERSION      := 01.37
 PKG_NAME     := PS4BACKUP.pkg
 
 CC           := clang
