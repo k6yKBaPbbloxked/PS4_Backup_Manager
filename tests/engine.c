@@ -22,6 +22,50 @@ int __wrap_statfs(const char *p,struct statfs *s){
 static void put(const char *path,const char *data){
  FILE*f=fopen(path,"wb");assert(f);fputs(data,f);fclose(f);
 }
+static uint64_t received;
+static bool progress_dat(const char *name,uint64_t done,uint64_t total){
+ assert(*name && done<=total && done>=received);received=done;return true;
+}
+static bool cancel_dat(const char *name,uint64_t done,uint64_t total){
+ (void)name;(void)total;return done==0;
+}
+static void check_stock_reader(void){
+ StockSummary s;
+ assert(!mkdir("dat",0700));
+ unsigned char header[192]="SCECAF";
+ header[8]=header[16]=header[24]=1;
+ header[32]=192;header[40]=200;
+ put("dat/Archive0001.DAT","12345678");
+ assert(stock_inspect("dat/Archive0001.DAT",&s) && s.missing==1 && !s.has_start);
+ assert(!stock_read(&s,-1,NULL) && !s.digest[0]);
+ FILE *fp=fopen("dat/ARCHIVE.DAT","wb");assert(fp);
+ assert(fwrite(header,1,sizeof header,fp)==sizeof header);assert(!fclose(fp));
+ assert(stock_inspect("dat/Archive0001.DAT",&s));
+ assert(s.header==STOCK_CAF && s.declared==200 && s.segments==1 && s.bytes==200);
+ assert(s.selected==1 && !strcmp(view.rows[1].path,"Archive0001.DAT"));
+ assert(stock_read(&s,-1,progress_dat) && received==200);
+ // Independent reference hashes of the test streams, calculated with Python hashlib.
+ assert(!strcmp(s.digest,"1921a04c1659bcc4160aab39173e97b08a90ad3241ac7871e841c50471104a0a"));
+ assert(stock_read(&s,1,NULL));
+ assert(!strcmp(s.digest,"ef797c8118f02dfb649607dd5d3f8c7623048c9c063d532cc95c5ed7a898a64f"));
+ assert(!stock_read(&s,-1,cancel_dat) && errno==ECANCELED && !s.digest[0]);
+ assert(!unlink("dat/Archive0001.DAT"));
+ assert(!stock_read(&s,-1,NULL) && !s.digest[0]);
+ assert(stock_inspect(s.folder,&s) && s.declared>s.bytes && !stock_read(&s,-1,NULL));
+ put("dat/archive_1.dat","12345678");
+ assert(stock_inspect("dat",&s) && stock_read(&s,-1,NULL));
+ put("dat/archive1.dat","ambiguous");
+ assert(!stock_inspect("dat",&s) && errno==EEXIST);
+ assert(!unlink("dat/archive1.dat"));
+ put("dat/archive_1.dat","");
+ assert(stock_inspect("dat",&s) && s.unreadable==1 && !stock_read(&s,-1,NULL));
+ put("dat/ARCHIVE.DAT","unknown");
+ assert(stock_inspect("dat",&s) && s.header==STOCK_SHORT && stock_read(&s,0,NULL));
+ assert(!unlink("dat/archive_1.dat"));
+ assert(!symlink("ARCHIVE.DAT","dat/archive0001.dat"));
+ assert(stock_inspect("dat",&s) && s.unreadable==1 && !stock_read(&s,-1,NULL));
+ puts("PASS: SCECAF descriptor, multipart and single-part SHA-256, cancellation, removed or missing tail, alias collision, short and empty parts");
+}
 int main(void){
  char root[256];assert(getcwd(root,sizeof root));assert(prepare_storage());
  char mounts[8][64];assert(!list_usb_mounts(mounts,8));
@@ -178,6 +222,7 @@ int main(void){
  assert(stock_backup_count("usb")==1);
  put("usb/PS4/EXPORT/BACKUP/201503180030_00/archive0001.dat","first part");
  put("usb/PS4/EXPORT/BACKUP/201503180030_00/archive0003.dat","third part");
+ check_stock_reader();
  StockSummary stock;
  assert(stock_inspect("usb/PS4/EXPORT/BACKUP/201503180030_00/archive0003.dat",&stock));
  assert(stock.parts==3 && stock.missing==1 && stock.unreadable==0 && stock.has_start);

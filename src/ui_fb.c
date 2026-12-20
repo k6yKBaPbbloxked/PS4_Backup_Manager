@@ -574,7 +574,13 @@ static void draw_stock_preview(void){
     char buf[256],sz[48];
     format_bytes(sz,sizeof sz,state.stock.bytes);
     label(116,225,1200,2,WHITE,"Штатная копия PS4: части .dat");
-    snprintf(buf,sizeof buf,"%u частей / %s",state.stock.parts,sz);
+    if(state.stock.header==STOCK_CAF)
+        snprintf(buf,sizeof buf,"%u частей / %s / SCECAF v1 / сегментов %llu",state.stock.parts,sz,
+                 (unsigned long long)state.stock.segments);
+    else snprintf(buf,sizeof buf,"%u частей / %s / %s",state.stock.parts,sz,
+                  state.stock.header==STOCK_NO_START?"Нет archive.dat":state.stock.header==STOCK_SHORT?
+                  "Заголовок короче 48 байт":state.stock.header==STOCK_UNKNOWN?
+                  "Неизвестный формат или версия":"Ошибка заголовка SCECAF");
     label(116,278,1790,1,AQUA,buf);
     label(116,327,1790,0,ICE,state.stock.folder);
     int start=state.cursor/7*7;
@@ -587,15 +593,37 @@ static void draw_stock_preview(void){
         format_bytes(sz,sizeof sz,f->bytes);
         label(1510,y+42,1780,0,on?INK:ICE,sz);
     }
-    snprintf(buf,sizeof buf,"Страница %d/%d   /   Показано %d из %u",
+    if(state.busy){
+        double fraction=state.bytes_total?(double)state.bytes_done/state.bytes_total:0;
+        snprintf(buf,sizeof buf,"%s    %.1f%%     %.1f / %.1f МБ",state.current_item,fraction*100,
+                 state.bytes_done/1048576.0,state.bytes_total/1048576.0);
+        label(116,884,1790,0,WHITE,buf);
+        box(116,912,1688,10,INK,220);
+        box(116,912,(int)(1688*fraction),10,AQUA,256);
+        label(116,997,1790,0,WHITE,"Круг / Esc  Отменить чтение");
+        return;
+    }
+    snprintf(buf,sizeof buf,"Страница %d/%d    Показано %d из %u",
              view.count?start/7+1:0,(view.count+6)/7,view.count,view.total);
-    label(116,879,1790,0,ICE,buf);
-    if(state.stock.missing || state.stock.unreadable){
-        snprintf(buf,sizeof buf,"Неполная копия: пропущено %u; нечитабельно %u",
-                 state.stock.missing,state.stock.unreadable);
-        label(116,925,1790,0,0xffffce87,buf);
-    }else label(116,925,1790,0,AQUA,"Все найденные части читаются; содержимое и целостность не проверены");
-    label(116,997,1790,0,WHITE,"Только просмотр состава. X / Enter или Круг / Esc — проводник");
+    label(116,879,1790,0,ICE,state.status[0]?state.status:buf);
+    bool warn=true;
+    if(state.stock.digest[0]){
+        snprintf(buf,sizeof buf,"%s",state.stock.digest);
+        warn=false;
+    }else if(state.stock.missing || state.stock.unreadable){
+        snprintf(buf,sizeof buf,"Пропусков %u, ошибок чтения %u. Первая проблема: %s",
+                 state.stock.missing,state.stock.unreadable,
+                 state.stock.missing?"нет части":state.stock.issue);
+        if(state.stock.missing)snprintf(buf+strlen(buf),sizeof buf-strlen(buf)," %04u",state.stock.first_missing);
+    }else if(state.stock.header==STOCK_CAF && state.stock.declared!=state.stock.bytes){
+        snprintf(buf,sizeof buf,"Размеры не совпадают. Заголовок %llu Б, найдено %llu Б",
+                 (unsigned long long)state.stock.declared,(unsigned long long)state.stock.bytes);
+    }else{
+        snprintf(buf,sizeof buf,"Чтение и SHA-256 без извлечения файлов. Восстановление не выполняется");
+        warn=false;
+    }
+    label(116,925,1790,0,warn?0xffffce87:AQUA,buf);
+    label(116,997,1790,0,WHITE,"X / Enter  Читать всё    Квадрат / F2  Читать часть    OPTIONS / F9  Обновить    Круг / Esc  Назад");
 }
 
 static void draw_categories(void) {
@@ -766,7 +794,7 @@ static void compose(void) {
     memcpy(screen,backdrop,sizeof(screen));
     layers(143,102,AQUA);
     label(200,114,965,1,WHITE,"PS4 Custom Backup");
-    label(542,112,800,0,ICE,"01.36");
+    label(542,112,800,0,ICE,"01.37");
     if (state.active_user_name[0]) label(1020,112,1430,0,ICE,state.active_user_name);
     bool connected = state.usb_path[0] != 0;
     dot(1517,103,7,connected ? 0xff5dffd7 : 0xffffcd83);

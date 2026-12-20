@@ -72,15 +72,19 @@ int backup_create(const char *store, const BackupOptions *opts);
 
 int usb_slots(const char *usb, char slots[][64], int limit);
 int stock_backup_count(const char *usb);
+enum StockHeader { STOCK_NO_START, STOCK_SHORT, STOCK_UNKNOWN, STOCK_INVALID, STOCK_CAF };
 typedef struct {
     char folder[896];
-    unsigned parts, missing, unreadable;
-    uint64_t bytes;
+    unsigned parts, missing, unreadable, first_missing, selected;
+    uint64_t bytes, declared, segments;
     bool has_start;
+    enum StockHeader header;
+    char issue[32], digest[65];
 } StockSummary;
-// Select a stock backup folder or any archive*.dat part. Fills view with all
-// readable parts in numeric order for a read-only preview; never extracts data.
-bool stock_inspect(const char *path, StockSummary *summary);
+bool stock_inspect(const char *path,StockSummary *summary);
+typedef bool (*StockProgress)(const char *name,uint64_t done,uint64_t total);
+// row=-1 streams the entire ordered set, otherwise a visible part. Read only.
+bool stock_read(StockSummary *summary,int row,StockProgress progress);
 bool usb_backup_base(const char *usb, char *out, size_t cap);
 enum TransferResult { TRANSFER_ERROR=-1, TRANSFER_DONE, TRANSFER_DUPLICATE, TRANSFER_CONFIRM };
 // Only OPTIONS / F9 accepts an offer. This never confirms unknown disk space.

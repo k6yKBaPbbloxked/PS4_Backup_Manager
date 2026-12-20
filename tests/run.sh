@@ -19,7 +19,7 @@ sed -i "s|#define SECONDARY_ARCHIVE .*|#define SECONDARY_ARCHIVE \"$tmp/alternat
 sed -i "s|#define IMPORT_ROOT .*|#define IMPORT_ROOT \"$tmp/import\"|" "$tmp/include/backup_engine.h"
 sed -i 's|#define IMPORT_USB_PREFIX "/mnt/usb"|#define IMPORT_USB_PREFIX "usb_import"|' "$tmp/include/backup_engine.h"
 sed -i 's|#define USB_MOUNT_PREFIX "/mnt/usb"|#define USB_MOUNT_PREFIX "usb_mount"|' "$tmp/include/fs_utils.h"
-cc -O1 -fsanitize=address,undefined -no-pie -ffunction-sections -Wl,--gc-sections,--wrap=statfs -Itests -I"$tmp/include" tests/engine.c "$tmp"/src/{explorer,fs_utils,backup_engine,sfo_parser,integrity}.c -o "$tmp/test"
+cc -O1 -fsanitize=address,undefined -no-pie -ffunction-sections -Wl,--gc-sections,--wrap=statfs -Itests -I"$tmp/include" tests/engine.c "$tmp"/src/{explorer,fs_utils,backup_engine,stock_reader,sfo_parser,integrity}.c -o "$tmp/test"
 cc -O1 -fsanitize=address,undefined -no-pie -Itests -Iinclude tests/phone.c -o "$tmp/phone"
 cc -O1 -fsanitize=address,undefined -no-pie -ffunction-sections -Wl,--gc-sections -Itests -Iinclude tests/stat.c -o "$tmp/stat-test"
 python3 - "$tmp" <<'PYTEST'
