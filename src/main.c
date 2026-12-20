@@ -496,11 +496,71 @@ static void choose_categories(UiState *s,uint32_t buttons){
     }
 }
 
+static bool stock_cancel_held;
+static bool stock_progress(const char *part,uint64_t done,uint64_t total){
+    OrbisPadData data={0};
+    if(transfer_pad>=0 && !scePadReadState(transfer_pad,&data) && data.connected &&
+       (data.buttons&ORBIS_PAD_BUTTON_CIRCLE)){stock_cancel_held=true;return false;}
+    if(keyboard>=0 && (keyboard_poll(1)&ORBIS_PAD_BUTTON_CIRCLE))return false;
+    UiState *s=ui_get_state();
+    if(!done || done==total || done-s->bytes_done>=8*1024*1024 || strcmp(part,s->current_item))
+        ui_set_progress(NULL,part,done,total);
+    return true;
+}
+static void read_stock(UiState *s,bool single){
+    StockSummary *st=&s->stock;
+    const char *what=single?view.rows[s->cursor].path:"Все части";
+    s->busy=true;s->failed=false;s->status[0]=0;
+    bool ok=stock_read(st,single?s->cursor:-1,stock_progress);
+    int err=errno;
+    s->busy=false;
+    if(ok){
+        snprintf(s->status,sizeof s->status,"%s прочитаны. SHA-256",what);
+        if(single)snprintf(s->status,sizeof s->status,"%s прочитан. SHA-256",what);
+        log_msg("%s / SHA-256",what);
+        log_msg("%.32s",st->digest);
+        log_msg("%s",st->digest+32);
+    }else{
+        s->failed=true;
+        if(err==ECANCELED)snprintf(s->status,sizeof s->status,"Чтение отменено");
+        else if(err==EINVAL)snprintf(s->status,sizeof s->status,"Набор неполный. Квадрат / F2 читает одну часть");
+        else snprintf(s->status,sizeof s->status,"Ошибка чтения %s: %s (%d). Обновите список",st->issue,error_name(err),err);
+        log_msg("%s",s->status);
+    }
+}
+static bool show_stock(UiState *s,const char *path){
+    if(!stock_inspect(path,&s->stock)){
+        int code=errno;
+        const char *reason=code==EEXIST?"Две части с одним номером":
+            code==ENOENT?"Нет archive.dat или нумерованных частей":
+            code==EINVAL?"Выберите archive.dat или часть archive0001.dat":"Ошибка чтения .dat";
+        snprintf(explorer.message,sizeof explorer.message,"%s (%d)",reason,code);
+        log_msg("%s",explorer.message);
+        return false;
+    }
+    s->stock_preview=true;s->cursor=s->stock.selected;explorer.open=false;
+    s->failed=false;s->status[0]=0;
+    log_msg("Частей %u, пропусков %u, ошибок %u",s->stock.parts,s->stock.missing,s->stock.unreadable);
+    log_msg("Размер %llu Б, заголовок %llu Б",(unsigned long long)s->stock.bytes,(unsigned long long)s->stock.declared);
+    return true;
+}
 static void handle_input(UiState *state, uint32_t buttons) {
     if(state->stock_preview){
-        if(buttons & (ORBIS_PAD_BUTTON_CIRCLE|ORBIS_PAD_BUTTON_CROSS|ORBIS_PAD_BUTTON_OPTIONS)){
+        if(buttons & ORBIS_PAD_BUTTON_CIRCLE){
             state->stock_preview=false;
+            state->status[0]=0;state->failed=false;
             browse(state->stock.folder);
+            state->stock_browse=explorer.open;
+        }else if(buttons & ORBIS_PAD_BUTTON_OPTIONS){
+            if(!show_stock(state,state->stock.folder)){
+                state->stock_preview=false;
+                browse(state->stock.folder);
+                state->stock_browse=explorer.open;
+                snprintf(state->status,sizeof state->status,"Список недоступен. Проверьте USB");
+                if(explorer.open)snprintf(explorer.message,sizeof explorer.message,"%s",state->status);
+            }
+        }else if(buttons & (ORBIS_PAD_BUTTON_CROSS|ORBIS_PAD_BUTTON_SQUARE)){
+            read_stock(state,(buttons&ORBIS_PAD_BUTTON_SQUARE)!=0);
         }else if(view.count){
             int step=(buttons&ORBIS_PAD_BUTTON_DOWN)?1:(buttons&ORBIS_PAD_BUTTON_UP)?-1:
                      (buttons&ORBIS_PAD_BUTTON_RIGHT)?7:(buttons&ORBIS_PAD_BUTTON_LEFT)?-7:0;
@@ -586,13 +646,7 @@ static void handle_input(UiState *state, uint32_t buttons) {
                  (buttons & ORBIS_PAD_BUTTON_CROSS && explorer.count &&
                   !explorer.items[explorer.row].dir)){
             const char *path=(buttons & ORBIS_PAD_BUTTON_OPTIONS)?explorer.cwd:explorer.items[explorer.row].path;
-            if(stock_inspect(path,&state->stock)){
-                state->stock_preview=true;state->cursor=0;explorer.open=false;
-                log_msg("Штатная копия %s: %u частей, %llu байт, пропущено %u, нечитабельно %u",
-                        state->stock.folder,state->stock.parts,(unsigned long long)state->stock.bytes,
-                        state->stock.missing,state->stock.unreadable);
-            }else snprintf(explorer.message,sizeof explorer.message,
-                           "Штатная копия не найдена: %s (%d)",error_name(errno),errno);
+            show_stock(state,path);
         }else browse_key(buttons);
         if(!explorer.open && !state->stock_preview)state->stock_browse=false;
         ui_render();return;
@@ -775,11 +829,11 @@ static void handle_input(UiState *state, uint32_t buttons) {
 
 int main(void) {
     if (!ui_init()) {
-        notify_ps4("PS4 Custom Backup 01.36: VideoOut initialization failed");
+        notify_ps4("PS4 Custom Backup 01.37: VideoOut initialization failed");
         return 1;
     }
     UiState *state = ui_get_state();
-    log_msg("Интерфейс запущен: 01.36");
+    log_msg("Интерфейс запущен: 01.37");
     /* Run before UserService, Pad and source scanning. UI is ready for diagnostics. */
     ui_render();
     int trust_result = update_trust_prepare();
@@ -824,6 +878,10 @@ int main(void) {
                 ui_render();
             }
             uint32_t pressed = data.buttons & ~previous;
+            if(stock_cancel_held){
+                pressed&=~ORBIS_PAD_BUTTON_CIRCLE;
+                stock_cancel_held=(data.buttons&ORBIS_PAD_BUTTON_CIRCLE)!=0;
+            }
             previous = data.buttons;
 
             if (explorer.open && (pressed & ORBIS_PAD_BUTTON_CROSS))
@@ -850,7 +908,11 @@ int main(void) {
                 }
                 if(state->usb_backup || !state->writable)scan_drive(state);
                 else if ((state->menu_index == ARCHIVE || state->menu_index==IMPORT_USB) && !state->preview) list_slots(state);
-                if (!state->result_open) state->status[0] = 0;
+                if (!state->result_open && !state->stock_preview) state->status[0] = 0;
+                if(state->stock_preview){
+                    state->stock.digest[0]=0;state->failed=true;
+                    snprintf(state->status,sizeof state->status,"USB изменился. OPTIONS / F9 обновит список");
+                }
                 log_msg("USB: %s", state->usb_path[0] ? state->usb_path : "отключён");
                 ui_render();
             }
