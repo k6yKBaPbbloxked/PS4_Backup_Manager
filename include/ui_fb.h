@@ -5,7 +5,7 @@
 #include <stdbool.h>
 
 #define MAX_BACKUP_SLOTS 128
-enum MenuItem { CREATE, FILES, PHONE, ARCHIVE, IMPORT_USB, JOURNAL, UPDATE, MAX_MENU_ITEMS };
+enum MenuItem { CREATE, FILES, PHONE, ARCHIVE, IMPORT_USB, TOOLSET, JOURNAL, UPDATE, MAX_MENU_ITEMS };
 enum CopyMode { SELECTED, FULL, QUICK, MODE_COUNT };
 typedef struct {
     bool choosing, result_open, partial, keyboard;
