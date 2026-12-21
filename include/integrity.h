@@ -9,5 +9,6 @@ void sha_end(Sha256 *s,unsigned char out[32]);
 void tree_start(const char *root);
 void tree_reset(void);
 bool tree_record(const char *path,Sha256 *file);
-bool tree_read(const char *path,uint64_t size);
+bool tree_read(const char *path,uint64_t size,unsigned char *digest,
+               bool (*progress)(const char *,uint64_t,uint64_t));
 bool tree_end(char hex[65]);

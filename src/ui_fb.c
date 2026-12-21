@@ -1,4 +1,4 @@
-#include "toolset.h"
+#include "restore.h"
 #include "ftp_import.h"
 #include "fs_utils.h"
 #include "phone.h"
@@ -164,8 +164,14 @@ static void icon(int index, int x, int y, uint32_t c) {
         line(x-20,y,x+19,y,2,c);line(x+19,y,x+10,y-9,2,c);
         line(x+19,y,x+10,y+9,2,c);
         break;
-    case TOOLSET:
-        layers(x,y,c);break;
+    case RESTORE:
+        line(x-22,y-12,x+13,y-12,2,c);
+        line(x-22,y-12,x-10,y-23,2,c);
+        line(x-22,y-12,x-10,y-1,2,c);
+        line(x+13,y-12,x+20,y-5,2,c);
+        line(x+20,y-5,x+20,y+11,2,c);
+        line(x+20,y+11,x+13,y+18,2,c);
+        line(x+13,y+18,x-16,y+18,2,c);break;
     case JOURNAL:
         for (int j=-14;j<=14;j+=14) {
             dot(x-20,y+j,3,c);
@@ -188,9 +194,9 @@ static void drive_symbol(int x, int y) {
 }
 
 static void menu(void) {
-    const char *names[] = {"Создать копию", "Проводник", "Телефон MTP", "С PS4 на USB", "С USB на PS4", "Копии Toolset", "Журнал", "Обновление"};
-    const char *details[] = {"Выбрать категории данных",
-                             "Добавить файлы и папки", "Передать файлы по USB с Android", "Скопировать архив на флешку", "Перенести архив без установки", "Проверить базы и открыть каталог", "Последние события и ошибки", "Проверить версию на GitHub"};
+    const char *names[] = {"Создать копию", "Восстановить копию", "Проводник", "Телефон MTP", "С PS4 на USB", "С USB на PS4", "Журнал", "Обновление"};
+    const char *details[] = {"Выбрать категории данных", "Вернуть файлы с PS4 или USB",
+                             "Добавить файлы и папки", "Передать файлы по USB с Android", "Скопировать архив на флешку", "Перенести архив без установки", "Последние события и ошибки", "Проверить версию на GitHub"};
     for (int i=0;i<MAX_MENU_ITEMS;++i){
         int y = 276+i*76;
         bool selected = i == state.menu_index;
@@ -240,12 +246,12 @@ static void panel(void) {
         label(975,682,1790,0,ICE,"При EACCES в /data используется выбранный USB");
         return;
     }
-    if (state.menu_index == TOOLSET) {
-        label(975,387,1790,2,WHITE,"Копии Toolset");
-        label(975,475,1790,0,AQUA,"X / Enter  Выбрать дату");
-        label(975,545,1790,0,WHITE,"Приложения, темы и медиа");
-        label(975,607,1790,0,ICE,"Проверка SQLite и SHA-256 на PS4 или USB");
-        label(975,693,1790,0,ICE,"Только просмотр. Данные не изменяются.");
+    if (state.menu_index == RESTORE) {
+        label(975,387,1790,2,WHITE,"Восстановление");
+        label(975,476,1790,0,AQUA,"X / Enter  Выбрать копию");
+        label(975,548,1790,0,WHITE,"Откройте архив PS4 Custom Backup V3.");
+        label(975,610,1790,0,ICE,"Выберите файлы и место восстановления.");
+        label(975,692,1790,0,ICE,"Перед записью проверьте список конфликтов.");
         return;
     }
     if (state.menu_index == JOURNAL) {
@@ -357,7 +363,7 @@ static void footer(void) {
     }
     line(122,y-10,142,y+10,2,ICE);
     line(122,y+10,142,y-10,2,ICE);
-    label(159,y+9,440,0,WHITE,(state.menu_index <= PHONE || state.menu_index==TOOLSET) ? "Открыть" :
+    label(159,y+9,440,0,WHITE,(state.menu_index <= PHONE) ? "Открыть" :
           (state.menu_index == ARCHIVE || state.menu_index == IMPORT_USB) && state.backup_slot_count ? "Копировать" : "Обновить");
     line(401,y-13,387,y+11,2,AQUA);
     line(387,y+11,415,y+11,2,AQUA);
@@ -801,94 +807,98 @@ static void draw_categories(void) {
     label(116,997,1800,0,WHITE,state.calculating?"Идёт проверка выбранных данных":help);
 }
 
-// Hide trademark marks that the framebuffer font cannot represent.
-// Keep the original text and identifiers in the catalog.
-static void toolset_title(const char *src,char *out){
-    while(*src){
-        if(!strncmp(src,"®",2)){src+=2;continue;}
-        if(!strncmp(src,"™",3)){src+=3;continue;}
-        *out++=*src++;
-    }
-    *out=0;
-}
-
-static void draw_toolset(void){
-    static const char *sections[]={"Каталог приложений","Темы и дополнения","Фото и видео"};
-    char buf[384];
+static void draw_restore(void){
+    Restore *r=&restore;
+    char text[400];
     const char *help="Круг / Esc  Назад";
-    label(116,233,1280,2,WHITE,"Копии Toolset");
-    label(1490,230,1800,0,AQUA,"Только чтение");
-    snprintf(buf,sizeof buf,"%s/%s",ts.root,ts.page==TS_LIST?"":ts.dates[ts.selected]);
-    label(116,287,1800,0,ICE,buf);
-    if(ts.page==TS_LIST){
-        help="Влево / Вправо  PS4 или USB     X / Enter  Открыть     Треугольник / F5  Обновить     Круг / Esc  Назад";
-        box(116,325,770,536,0xff00133f,165);
-        int start=ts.selected/8*8;
-        for(int i=start;i<ts.count && i<start+8;i++){
-            int y=333+(i-start)*65;
-            const char *d=ts.dates[i];
-            bool here=i==ts.selected;
-            if(here)box(125,y,752,62,WHITE,248);
-            snprintf(buf,sizeof buf,"%.2s.%.2s.%.4s",d+6,d+4,d);
-            label(165,y+43,600,1,here?INK:WHITE,buf);
-            label(643,y+40,855,0,here?INK:ICE,d);
+    const char *targets[]={"/data/PS4RESTORE","/user/PS4RESTORE","Исходные папки"};
+    const char *labels[]={"Новый","Совпадает","Сохранить обе","Только отдельно","Недоступен"};
+    label(116,230,1360,2,WHITE,"Восстановить копию");
+    if(r->page==R_SLOTS){
+        snprintf(text,sizeof text,"Источник    %s",r->source<2?local_archive(r->source==1):r->usb);
+        label(116,294,1790,0,AQUA,text);
+        int start=r->slot/8*8;
+        box(116,326,720,510,0xff00133f,165);
+        if(!r->slots)label(152,437,815,1,ICE,"Нет доступных копий");
+        for(int i=start;i<r->slots && i<start+8;i++){
+            int y=334+(i-start)*62;
+            bool here=i==r->slot;
+            if(here)box(126,y,700,58,WHITE,245);
+            label(165,y+41,800,1,here?INK:WHITE,r->names[i]);
         }
-        if(!ts.count)label(150,418,870,1,WHITE,ts.error?"Папка недоступна":"Нет папок с датами");
-        snprintf(buf,sizeof buf,"Выбрано %d из %d%s",ts.count?ts.selected+1:0,ts.count,ts.limited?"+":"");
-        label(955,406,1790,1,WHITE,buf);
-        label(955,490,1790,0,ICE,"Выберите дату для проверки трёх баз SQLite.");
-        label(955,552,1790,0,ICE,"На USB нужна папка SAandT_Bkps в корне.");
-        label(955,614,1790,0,ICE,"Внутри нужны папки с датами ГГГГММДД.");
-        label(955,704,1790,0,AQUA,"Восстановление не запускается.");
-        if(ts.error){
-            snprintf(buf,sizeof buf,"Чтение папок   %s (%d)",error_name(ts.error),ts.error);
-            label(955,803,1790,0,0xffffce87,buf);
-        }else if(ts.limited)label(955,803,1790,0,ICE,"Показаны 256 последних дат");
-    }else if(ts.page==TS_LOADING){
-        label(116,520,1800,1,AQUA,"Проверка SQLite и вычисление SHA-256...");
-        help="Дождитесь окончания проверки";
-    }else if(ts.page==TS_SUMMARY){
-        help="Вверх / Вниз  База     X / Enter  Список записей     Круг / Esc  К датам";
-        for(int i=0;i<TS_FILES;i++){
-            TsFile *d=&ts.db[i];
-            bool here=ts.kind==i;
-            int y=327+i*119;
-            uint32_t color=here?INK:WHITE;
-            box(116,y,1688,109,here?WHITE:0xff00133f,here?248:165);
-            label(155,y+44,842,1,color,sections[i]);
-            label(155,y+83,830,0,here?INK:ICE,ts_names[i]);
-            snprintf(buf,sizeof buf,"%llu Б",(unsigned long long)d->bytes);
-            label(848,y+65,1170,0,color,buf);
-            if(!d->error[0])snprintf(buf,sizeof buf,"SQLite OK   /   Записей %d%s",d->count,d->limited?"+":"");
-            label(1180,y+65,1780,0,d->error[0]?(here?0xff862b12:0xffffce87):(here?INK:AQUA),d->error[0]?d->error:buf);
+        label(905,368,1790,0,ICE,"Куда восстановить    L1 / R1   или   F3 / F4");
+        label(905,436,1790,1,WHITE,targets[r->target]);
+        if(r->target==R_ORIGINAL){
+            label(905,509,1795,0,AQUA,"Сохранения существующих профилей,");
+            label(905,552,1795,0,AQUA,"медиа и файлы из /data/PS4IMPORT.");
+            label(905,619,1795,0,ICE,"Остальное доступно в отдельной папке.");
+        }else{
+            label(905,510,1795,0,AQUA,"Отдельная папка с именем копии.");
+            label(905,566,1795,0,ICE,"Сохраняется структура файлов.");
         }
-        TsFile *file=&ts.db[ts.kind];
-        if(file->digest[0]){
-            label(116,744,1800,0,AQUA,"SHA-256");
-            label(116,789,1800,0,WHITE,file->digest);
+        label(905,709,1795,0,WHITE,"Существующие файлы останутся на месте.");
+        label(905,767,1795,0,ICE,"Только V3. Установка игр не запускается.");
+        if(r->slots){
+            snprintf(text,sizeof text,"%d / %d",r->slot+1,r->slots);
+            label(1525,225,1795,0,AQUA,text);
         }
-        label(116,886,1800,0,ICE,"В базах хранятся сведения о файлах. Наличие самих файлов на консоли не проверялось.");
-    }else if(ts.page==TS_CONTENT){
-        TsFile *file=&ts.db[ts.kind];
-        help="Вверх / Вниз  Запись     Влево / Вправо  Страница     Круг / Esc  К базам";
-        int start=ts.row/8*8;
-        snprintf(buf,sizeof buf,"%s     %d / %d%s",ts_names[ts.kind],ts.row+1,file->count,file->limited?"+":"");
-        label(116,345,1800,0,AQUA,buf);
-        for(int i=start;i<file->count && i<start+8;i++){
-            TsRow *r=&file->rows[i];
-            int y=363+(i-start)*51;
-            bool here=i==ts.row;
-            box(116,y,1688,48,here?WHITE:0xff00133f,here?248:145);
-            toolset_title(r->title,buf);
-            label(143,y+34,1375,0,here?INK:WHITE,buf[0]?buf:"Без названия");
-            label(1400,y+34,1790,0,here?INK:ICE,r->id);
+        help="Влево / Вправо  Источник     Вверх / Вниз  Копия     X / Enter  Открыть     Треугольник / F5  Обновить     Круг / Esc  Назад";
+    }else if(r->page==R_CHECK || r->page==R_WRITE){
+        double ratio=state.bytes_total?(double)state.bytes_done/state.bytes_total:0;
+        if(ratio>1)ratio=1;
+        label(116,430,1800,1,WHITE,state.current_item);
+        box(116,513,1688,15,INK,200);
+        box(116,513,(int)(1688*ratio),15,AQUA,256);
+        snprintf(text,sizeof text,"%.1f / %.1f МиБ",state.bytes_done/1048576.,state.bytes_total/1048576.);
+        label(116,630,1780,1,ICE,text);
+        help="Круг / Esc  Отменить     Не отключайте носитель";
+    }else if(r->page==R_FILES){
+        snprintf(text,sizeof text,"Выбрано %d из %d    /    %.2f МиБ    /    Совпало %d    /    Конфликтов %d    /    Недоступно %d",
+                 r->chosen,r->count,r->bytes/1048576.,r->duplicates,r->conflicts,r->blocked);
+        label(116,295,1790,0,AQUA,text);
+        int start=r->cursor/7*7;
+        for(int i=start;i<r->count && i<start+7;i++){
+            RestoreFile *f=&r->files[i];
+            int y=323+(i-start)*58;
+            bool here=i==r->cursor;
+            uint32_t c=here?INK:WHITE;
+            box(116,y,1688,55,here?WHITE:0xff00133f,here?248:150);
+            label(137,y+37,207,0,c,f->pick?"[X]":"[ ]");
+            label(213,y+37,1375,0,c,view.rows[f->first].path);
+            label(1400,y+37,1797,0,here?INK:AQUA,
+                  f->status==R_CONFLICT && !f->pick?"Конфликт":labels[f->status]);
         }
-        TsRow *row=&file->rows[ts.row];
-        snprintf(buf,sizeof buf,"%s    %s",ts.kind==TS_MEDIA?"Generator ID":"Content ID",row->content[0]?row->content:"-");
-        label(116,829,1800,0,AQUA,buf);
-        snprintf(buf,sizeof buf,"%s    %s",ts.kind==TS_ADDONS?"Папка":"Путь",row->detail[0]?row->detail:"-");
-        label(116,885,1800,0,WHITE,buf);
+        RestoreFile *f=&r->files[r->cursor];
+        snprintf(text,sizeof text,"Файл %d / %d     %.2f МиБ     Частей %d",r->cursor+1,r->count,f->bytes/1048576.,f->parts);
+        label(116,775,1800,0,ICE,text);
+        label(116,823,1800,0,WHITE,f->status==R_LOCKED?"Выберите отдельную папку, чтобы извлечь этот файл.":f->target);
+        help="X / Enter  Отметить     Квадрат / F2  Снять все или выбрать новые     OPTIONS / F9  Далее     Круг / Esc  Назад";
+    }else if(r->page==R_CONFIRM){
+        int both=0;
+        for(int i=0;i<r->count;i++)if(r->files[i].pick && r->files[i].status==R_CONFLICT)both++;
+        box(116,301,1688,530,0xff00133f,165);
+        label(165,381,1750,1,WHITE,"Подтвердите восстановление");
+        label(165,463,1750,0,ICE,view.root);
+        label(165,518,1750,0,AQUA,r->base);
+        snprintf(text,sizeof text,"Файлов %d   /   %.2f МиБ   /   Сохранить обе версии %d   /   Пропустить %d",
+                 r->chosen,r->bytes/1048576.,both,r->count-r->chosen);
+        label(165,593,1750,0,WHITE,text);
+        label(165,665,1750,0,ICE,r->target==R_ORIGINAL?
+              "Закройте игры. Файлы добавятся в исходные папки без перезаписи.":
+              "Без перезаписи, регистрации игр или изменения системных баз.");
+        label(165,747,1750,0,0xffffce87,r->unknown?"Свободное место неизвестно. Продолжить?":
+              r->target==R_ORIGINAL?"Используйте только свою копию. Игры могут не увидеть добавленные файлы.":"Файлы будут извлечены в отдельную папку.");
+        help="X / Enter  Восстановить     Круг / Esc  Изменить выбор";
+    }else if(r->page==R_RESULT){
+        label(116,395,1790,2,r->failed?0xffffce87:AQUA,r->failed?"Восстановление остановлено":"Файлы восстановлены");
+        label(116,510,1780,0,WHITE,r->message);
+        label(116,603,1780,0,ICE,r->base);
+        label(116,716,1780,0,ICE,"Исходный архив и ранее существовавшие файлы сохранены.");
+        help="X / Enter  К списку копий     Круг / Esc  Назад";
     }
+    if(r->page==R_FILES || r->page==R_SLOTS)
+        label(116,891,1800,0,r->failed?0xffffce87:ICE,r->message[0]?r->message:
+              r->page==R_FILES?"При конфликте X оставит обе версии. Совпадающие файлы пропускаются.":"Файлы проверяются до начала записи.");
     box(116,936,1688,1,ICE,112);
     label(116,997,1800,0,WHITE,help);
 }
@@ -897,12 +907,12 @@ static void compose(void) {
     memcpy(screen,backdrop,sizeof(screen));
     layers(143,102,AQUA);
     label(200,114,965,1,WHITE,"PS4 Custom Backup");
-    label(542,112,800,0,ICE,"01.38");
+    label(542,112,800,0,ICE,"01.39");
     if (state.active_user_name[0]) label(1020,112,1430,0,ICE,state.active_user_name);
     bool connected = state.usb_path[0] != 0;
     dot(1517,103,7,connected ? 0xff5dffd7 : 0xffffcd83);
     label(1540,112,1810,0,WHITE,connected ? "USB подключён" : "USB не найден");
-    if(ts.page!=TS_CLOSED){ box(116,153,1688,1,ICE,112);draw_toolset();return; }
+    if(restore.page!=R_CLOSED){ box(116,153,1688,1,ICE,112);draw_restore();return; }
     if (!explorer.open && !state.choosing) label(1440,235,1800,0,state.db_readable ? AQUA : ICE,state.db_readable ? "app.db: чтение есть" : "app.db: нет чтения");
     if (!explorer.open && !state.choosing) label(1440,270,1800,0,state.system_readable ? AQUA : ICE,state.system_readable ? "/user: чтение есть" : "/user: нет доступа");
     box(116,153,1688,1,ICE,112);

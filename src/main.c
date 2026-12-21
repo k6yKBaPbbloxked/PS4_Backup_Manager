@@ -1,4 +1,4 @@
-#include "toolset.h"
+#include "restore.h"
 #include "system_access.h"
 #include "update_pkg.h"
 #include "ftp_import.h"
@@ -545,36 +545,52 @@ static bool show_stock(UiState *s,const char *path){
     log_msg("Размер %llu Б, заголовок %llu Б",(unsigned long long)s->stock.bytes,(unsigned long long)s->stock.declared);
     return true;
 }
-static void toolset_input(UiState *state,uint32_t buttons){
-    if(ts.page==TS_LIST && (buttons&(ORBIS_PAD_BUTTON_LEFT|ORBIS_PAD_BUTTON_RIGHT))){
-        int current=0;
-        char root[128];
-        for(int i=0;i<state->usb_count;i++){
-            snprintf(root,sizeof root,"%s/SAandT_Bkps",state->usb_mounts[i]);
-            if(!strcmp(root,ts.root))current=i+1;
+static void restore_input(UiState *s,uint32_t key){
+    Restore *r=&restore;
+    if(key&ORBIS_PAD_BUTTON_CIRCLE){
+        if(r->page==R_CONFIRM)r->page=R_FILES;
+        else if(r->page==R_FILES || r->page==R_RESULT)restore_list(r->source,r->usb);
+        else r->page=R_CLOSED;
+    }else if(r->page==R_SLOTS){
+        int count=s->usb_count+2;
+        if(key&(ORBIS_PAD_BUTTON_LEFT|ORBIS_PAD_BUTTON_RIGHT|ORBIS_PAD_BUTTON_TRIANGLE)){
+            int step=(key&ORBIS_PAD_BUTTON_LEFT)?-1:(key&ORBIS_PAD_BUTTON_RIGHT)?1:0;
+            if(!step){refresh_usb(s);count=s->usb_count+2;}
+            int next=(r->source+count+step)%count;
+            restore_list(next,next>=2?s->usb_mounts[next-2]:"");
+        }else if(key&(ORBIS_PAD_BUTTON_L1|ORBIS_PAD_BUTTON_R1)){
+            r->target=(r->target+R_TARGETS+((key&ORBIS_PAD_BUTTON_L1)?-1:1))%R_TARGETS;
+        }else if(r->slots){
+            if(key&ORBIS_PAD_BUTTON_UP)r->slot=(r->slot+r->slots-1)%r->slots;
+            if(key&ORBIS_PAD_BUTTON_DOWN)r->slot=(r->slot+1)%r->slots;
+            if(key&ORBIS_PAD_BUTTON_CROSS){
+                r->page=R_CHECK;
+                ui_set_progress(NULL,"Чтение архива",0,0);
+                r->page=restore_plan(stock_progress)?R_FILES:R_SLOTS;
+            }
         }
-        int count=1+state->usb_count;
-        int next=(current+count+((buttons&ORBIS_PAD_BUTTON_LEFT)?-1:1))%count;
-        if(!next)ts_scan(TOOLSET_ROOT);
-        else{
-            snprintf(root,sizeof root,"%s/SAandT_Bkps",state->usb_mounts[next-1]);
-            ts_scan(root);
-        }
-    }else ts_key(buttons);
-    if(ts.page==TS_LOADING){
-        ui_render();
-        ts_preview();
-        for(int i=0;i<TS_FILES;i++)
-            log_msg("Toolset %s / %s / %d %s",ts.dates[ts.selected],ts_names[i],
-                    ts.db[i].count,ts.db[i].error[0]?ts.db[i].error:"OK");
-    }else if(ts.page==TS_LIST && ts.error && (buttons&(ORBIS_PAD_BUTTON_LEFT|ORBIS_PAD_BUTTON_RIGHT|ORBIS_PAD_BUTTON_TRIANGLE))){
-        log_msg("Toolset %s (%d) %s",error_name(ts.error),ts.error,ts.root);
+    }else if(r->page==R_FILES){
+        int step=(key&ORBIS_PAD_BUTTON_DOWN)?1:(key&ORBIS_PAD_BUTTON_UP)?-1:
+                 (key&ORBIS_PAD_BUTTON_RIGHT)?7:(key&ORBIS_PAD_BUTTON_LEFT)?-7:0;
+        r->cursor+=step;
+        if(r->cursor<0)r->cursor=0;
+        if(r->cursor>=r->count)r->cursor=r->count-1;
+        if(key&ORBIS_PAD_BUTTON_CROSS)restore_select(r->cursor);
+        else if(key&ORBIS_PAD_BUTTON_SQUARE)restore_select(r->chosen?-2:-1);
+        else if((key&ORBIS_PAD_BUTTON_OPTIONS) && restore_review())r->page=R_CONFIRM;
+    }else if(r->page==R_CONFIRM && (key&ORBIS_PAD_BUTTON_CROSS)){
+        bool ok=restore_apply(stock_progress);
+        r->failed=!ok;
+        r->page=R_RESULT;
+        log_msg("%s / %s",r->message,r->base);
+    }else if(r->page==R_RESULT && (key&ORBIS_PAD_BUTTON_CROSS)){
+        restore_list(r->source,r->usb);
     }
     ui_render();
 }
 
 static void handle_input(UiState *state, uint32_t buttons) {
-    if(ts.page!=TS_CLOSED){ toolset_input(state,buttons); return; }
+    if(restore.page!=R_CLOSED){ restore_input(state,buttons); return; }
     if(state->stock_preview){
         if(buttons & ORBIS_PAD_BUTTON_CIRCLE){
             state->stock_preview=false;
@@ -757,10 +773,11 @@ static void handle_input(UiState *state, uint32_t buttons) {
         }
     } else if (state->choosing) {
         choose_categories(state,buttons);
-    } else if(state->menu_index==TOOLSET && (buttons & ORBIS_PAD_BUTTON_CROSS)){
+    } else if(state->menu_index==RESTORE && (buttons & ORBIS_PAD_BUTTON_CROSS)){
         refresh_usb(state);
-        ts_scan(TOOLSET_ROOT);
-        if(ts.error)log_msg("Toolset %s (%d) %s",error_name(ts.error),ts.error,ts.root);
+        restore_list(0,"");
+        if(!restore.slots)restore_list(1,"");
+        for(int i=0;!restore.slots && i<state->usb_count;i++)restore_list(i+2,state->usb_mounts[i]);
     } else if(state->menu_index==UPDATE && (buttons & ORBIS_PAD_BUTTON_CROSS)){
         state->busy=true;
         state->update_downloading=true;
@@ -813,7 +830,7 @@ static void handle_input(UiState *state, uint32_t buttons) {
         if(explorer.open)phone_start();
         else snprintf(state->status,sizeof state->status,"Проводник недоступен для MTP");
     } else if ((state->menu_index == FILES && (buttons & ORBIS_PAD_BUTTON_CROSS)) ||
-               (state->menu_index <= FILES && (buttons & ORBIS_PAD_BUTTON_LEFT))) {
+               ((state->menu_index==CREATE || state->menu_index==FILES) && (buttons & ORBIS_PAD_BUTTON_LEFT))) {
         browse("/");
         if (!explorer.open) snprintf(state->status,sizeof state->status,"Нет доступа к корневой папке");
     } else if (buttons & ORBIS_PAD_BUTTON_TRIANGLE) {
@@ -863,11 +880,11 @@ static void handle_input(UiState *state, uint32_t buttons) {
 
 int main(void) {
     if (!ui_init()) {
-        notify_ps4("PS4 Custom Backup 01.38: VideoOut initialization failed");
+        notify_ps4("PS4 Custom Backup 01.39: VideoOut initialization failed");
         return 1;
     }
     UiState *state = ui_get_state();
-    log_msg("Интерфейс запущен: 01.38");
+    log_msg("Интерфейс запущен: 01.39");
     /* Run before UserService, Pad and source scanning. UI is ready for diagnostics. */
     ui_render();
     int trust_result = update_trust_prepare();
@@ -935,7 +952,10 @@ int main(void) {
         if(key){ state->keyboard=true; handle_input(state,key); }
         if (++ticks % 180 == 0) {
             if (refresh_usb(state)) {
-                if(ts.page!=TS_CLOSED && strcmp(ts.root,TOOLSET_ROOT))ts_scan(TOOLSET_ROOT);
+                if(restore.page!=R_CLOSED && restore.page!=R_RESULT && restore.source>=2){
+                    restore_list(0,"");
+                    strcpy(restore.message,"USB изменился. Выберите источник заново.");
+                }
                 if(state->preview && state->archived){
                     state->preview_ok=false;
                     state->transfer_confirm=false;

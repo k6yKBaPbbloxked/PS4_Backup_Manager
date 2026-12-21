@@ -39,7 +39,7 @@ void set_profile_id(unsigned id);
 const char *scan_message(int i);
 bool item_info_only(int i);
 #define VIEW_LIMIT 4096
-typedef struct { char path[1024]; uint64_t bytes; } ViewFile;
+typedef struct { char path[1024]; uint64_t bytes; unsigned char hash[32]; } ViewFile;
 enum TransferOffer { OFFER_NONE, OFFER_FOLDER, OFFER_SEPARATE };
 typedef struct { enum TransferOffer offer; ViewFile rows[VIEW_LIMIT]; char root[256]; int count; unsigned total; uint64_t bytes; bool active,legacy; unsigned duplicate,conflict,missing,unknown; } Preview;
 extern Preview view;

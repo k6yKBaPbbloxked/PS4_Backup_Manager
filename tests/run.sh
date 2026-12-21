@@ -5,10 +5,6 @@ python3 tests/trust.py
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 python3 tests/stock_bar.py "$tmp"
-python3 tools/sqlite_source.py "$tmp/sqlite"
-cc -O1 @tools/sqlite_flags -c "$tmp/sqlite/sqlite3.c" -o "$tmp/sqlite.o"
-cc -O1 -Wall -Wextra -Werror -Wno-sign-compare -fsanitize=address,undefined -no-pie -ffunction-sections -Wl,--gc-sections -Itests -Iinclude -I"$tmp/sqlite" tests/toolset.c src/{toolset,integrity,fs_utils}.c "$tmp/sqlite.o" -lm -o "$tmp/toolset-test"
-ASAN_OPTIONS=detect_leaks=0 python3 tests/toolset.py "$tmp"
 cp -r src include "$tmp/"
 cc -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -no-pie -Iinclude -Ips4-libjbc tests/system_access.c src/system_access.c -o "$tmp/system-access"
 ASAN_OPTIONS=detect_leaks=0 "$tmp/system-access"
@@ -23,6 +19,9 @@ sed -i "s|#define SECONDARY_ARCHIVE .*|#define SECONDARY_ARCHIVE \"$tmp/alternat
 sed -i "s|#define IMPORT_ROOT .*|#define IMPORT_ROOT \"$tmp/import\"|" "$tmp/include/backup_engine.h"
 sed -i 's|#define IMPORT_USB_PREFIX "/mnt/usb"|#define IMPORT_USB_PREFIX "usb_import"|' "$tmp/include/backup_engine.h"
 sed -i 's|#define USB_MOUNT_PREFIX "/mnt/usb"|#define USB_MOUNT_PREFIX "usb_mount"|' "$tmp/include/fs_utils.h"
+cc -O1 -fsanitize=address,undefined -no-pie -ffunction-sections -Wl,--gc-sections,--wrap=statfs -Itests -I"$tmp/include" -DRESTORE_PREFIX=\"$tmp/console\" tests/restore.c "$tmp"/src/{restore,explorer,fs_utils,backup_engine,stock_reader,sfo_parser,integrity}.c -o "$tmp/restore-test"
+ASAN_OPTIONS=detect_leaks=0 python3 tests/restore.py "$tmp"
+rm -rf "$tmp/out" "$tmp/alternate" "$tmp/usb"
 cc -O1 -fsanitize=address,undefined -no-pie -ffunction-sections -Wl,--gc-sections,--wrap=statfs -Itests -I"$tmp/include" tests/engine.c "$tmp"/src/{explorer,fs_utils,backup_engine,stock_reader,sfo_parser,integrity}.c -o "$tmp/test"
 cc -O1 -fsanitize=address,undefined -no-pie -Itests -Iinclude tests/phone.c -o "$tmp/phone"
 cc -O1 -fsanitize=address,undefined -no-pie -ffunction-sections -Wl,--gc-sections -Itests -Iinclude tests/stat.c -o "$tmp/stat-test"
