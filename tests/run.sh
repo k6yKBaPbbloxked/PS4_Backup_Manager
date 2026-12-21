@@ -5,6 +5,10 @@ python3 tests/trust.py
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 python3 tests/stock_bar.py "$tmp"
+python3 tools/sqlite_source.py "$tmp/sqlite"
+cc -O1 @tools/sqlite_flags -c "$tmp/sqlite/sqlite3.c" -o "$tmp/sqlite.o"
+cc -O1 -Wall -Wextra -Werror -Wno-sign-compare -fsanitize=address,undefined -no-pie -ffunction-sections -Wl,--gc-sections -Itests -Iinclude -I"$tmp/sqlite" tests/toolset.c src/{toolset,integrity,fs_utils}.c "$tmp/sqlite.o" -lm -o "$tmp/toolset-test"
+ASAN_OPTIONS=detect_leaks=0 python3 tests/toolset.py "$tmp"
 cp -r src include "$tmp/"
 cc -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -no-pie -Iinclude -Ips4-libjbc tests/system_access.c src/system_access.c -o "$tmp/system-access"
 ASAN_OPTIONS=detect_leaks=0 "$tmp/system-access"
