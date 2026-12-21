@@ -1,0 +1,33 @@
+diff --git a/LibOrbisPkg/GP4/Gp4Validator.cs b/LibOrbisPkg/GP4/Gp4Validator.cs
+index d735816..d2052db 100644
+--- a/LibOrbisPkg/GP4/Gp4Validator.cs
++++ b/LibOrbisPkg/GP4/Gp4Validator.cs
+@@ -93,0 +94,5 @@ namespace LibOrbisPkg.GP4
++        case VolumeType.pkg_ps4_patch:
++          if (proj.volume.Package.ContentId != "IV0000-CUSA99001_00-CUSTOMBACKUP0000" ||
++              !proj.files.Items.Any(f => f.TargetPath == "sce_sys/app/playgo-chunk.dat"))
++            return ValidateResult.Fatal("Expected PS4 Custom Backup and base PlayGo metadata");
++          break;
+@@ -143,0 +149,3 @@ namespace LibOrbisPkg.GP4
++        case VolumeType.pkg_ps4_patch:
++          if (sfoCategory != "gp") return ValidateResult.Fatal("Expected gp category");
++          break;
+diff --git a/LibOrbisPkg/PKG/PkgBuilder.cs b/LibOrbisPkg/PKG/PkgBuilder.cs
+index f57f354..515334f 100644
+--- a/LibOrbisPkg/PKG/PkgBuilder.cs
++++ b/LibOrbisPkg/PKG/PkgBuilder.cs
+@@ -371,0 +372,6 @@ namespace LibOrbisPkg.PKG
++      // A patch inherits the app metadata from its installed base.
++      if (volType != GP4.VolumeType.pkg_ps4_patch)
++      {
++        pkg.Entries.Add(pkg.LicenseDat);
++        pkg.Entries.Add(pkg.LicenseInfo);
++      }
+@@ -374,2 +379,0 @@ namespace LibOrbisPkg.PKG
+-        pkg.LicenseDat,
+-        pkg.LicenseInfo,
+@@ -504 +508 @@ namespace LibOrbisPkg.PKG
+-          return ContentType.DP;
++          return ContentType.GD;
+@@ -527,0 +532 @@ namespace LibOrbisPkg.PKG
++          return ContentFlags.CUMULATIVE_PATCH;
