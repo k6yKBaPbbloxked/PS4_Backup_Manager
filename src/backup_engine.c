@@ -1,3 +1,4 @@
+#include "restore.h"
 #include "integrity.h"
 #define _GNU_SOURCE
 #include "explorer.h"
@@ -1031,6 +1032,7 @@ static bool join_path(char out[1024], const char *parent, const char *name) {
 }
 
 // First pass sizes the archive. Second pass preserves existing .partNNN files verbatim.
+static StockProgress archive_progress;
 static bool walk_slot(const char *src, const char *dst, unsigned depth,
                       uint64_t *bytes, uint64_t total) {
     if (depth > 32 || !directory(src)) return false;
@@ -1056,7 +1058,8 @@ static bool walk_slot(const char *src, const char *dst, unsigned depth,
                    (uint64_t)st.st_size <= FAT32_SPLIT_CHUNK_SIZE) {
             if (!dst) {
                 if (UINT64_MAX - *bytes < (uint64_t)st.st_size) break;
-                if(!tree_read(from,st.st_size))break;
+                unsigned char *digest=view.active && view.count<VIEW_LIMIT?view.rows[view.count].hash:NULL;
+                if(!tree_read(from,st.st_size,digest,archive_progress))break;
                 if(view.active) view_add("",from+strlen(view.root)+1,(uint64_t)st.st_size);
                 *bytes += st.st_size;
             } else {
@@ -1321,7 +1324,7 @@ static void restore_preflight(void){
     view.unknown+=view.total-view.count;
 }
 
-bool view_archive(const char *usb,const char *name,bool importing,bool secondary){
+static bool open_archive(const char *usb,const char *name,bool importing,bool secondary,bool restoring){
     view_begin();
     char base[128],manifest[1024],expected[65],actual[65];
     bool ok=slot_name_ok(name) && (!importing || usb_base(usb,base,false));
@@ -1329,7 +1332,7 @@ bool view_archive(const char *usb,const char *name,bool importing,bool secondary
         int n=snprintf(view.root,sizeof view.root,"%s/%s",importing?base:local_archive(secondary),name);
         ok=n>0 && n<(int)sizeof view.root && join_path(manifest,view.root,"manifest.json");
     }
-    int version=ok?read_digest(view.root,expected):0;
+    int version=ok && directory(view.root)?read_digest(view.root,expected):0;
     view.legacy=version==2;
     bool valid=version && manifest_hash(manifest,reviewed_manifest,NULL) &&
                hash_size(view.root,actual,NULL) && view.total && (version==2 || !strcmp(actual,expected));
@@ -1338,7 +1341,31 @@ bool view_archive(const char *usb,const char *name,bool importing,bool secondary
         strcpy(reviewed_hash,actual);
         reviewed_secondary=secondary;
         reviewed_import=importing;
-        if(importing)restore_preflight();
+        if(importing && !restoring)restore_preflight();
     }
     return valid;
+}
+
+
+bool view_archive(const char *usb,const char *name,bool importing,bool secondary){
+    return open_archive(usb,name,importing,secondary,false);
+}
+
+bool restore_view(const char *usb,const char *name,bool secondary,StockProgress progress){
+    archive_progress=progress;
+    bool ok=open_archive(usb,name,usb[0]!=0,secondary,true);
+    archive_progress=NULL;
+    return ok && !view.legacy && (unsigned)view.count==view.total;
+}
+
+bool restore_recheck(StockProgress progress){
+    char path[1024];
+    unsigned char hash[32];
+    if(!reviewed_hash[0] || view.legacy || !directory(view.root) ||
+       !join_path(path,view.root,"manifest.json") || !manifest_hash(path,hash,NULL) ||
+       memcmp(hash,reviewed_manifest,32))return false;
+    archive_progress=progress;
+    bool ok=verify_tree(view.root,reviewed_hash);
+    archive_progress=NULL;
+    return ok;
 }

@@ -8,7 +8,7 @@ endif
 TITLE        := PS4 Custom Backup
 TITLE_ID     := CUSA99001
 CONTENT_ID   := IV0000-$(TITLE_ID)_00-CUSTOMBACKUP0000
-VERSION      := 01.38
+VERSION      := 01.39
 PKG_NAME     := PS4BACKUP.pkg
 
 CC           := clang
@@ -25,9 +25,9 @@ C_SRCS       := $(wildcard $(SRC_DIR)/*.c)
 OBJS         := $(patsubst %.c,$(BUILD_DIR)/%.o,$(notdir $(C_SRCS)))
 
 JBC_DIR      := ps4-libjbc
-OBJS         += $(BUILD_DIR)/sqlite.o $(BUILD_DIR)/jbc/jailbreak.o $(BUILD_DIR)/jbc/kernelrw.o
+OBJS         += $(BUILD_DIR)/jbc/jailbreak.o $(BUILD_DIR)/jbc/kernelrw.o
 
-INCLUDES     := -I$(BUILD_DIR)/sqlite -I$(OO_PS4_TOOLCHAIN)/include -I$(INC_DIR) -I$(JBC_DIR)
+INCLUDES     := -I$(OO_PS4_TOOLCHAIN)/include -I$(INC_DIR) -I$(JBC_DIR)
 CFLAGS       := --target=x86_64-pc-freebsd12-elf -DPS4_NATIVE_FS -DAPP_VERSION='"$(VERSION)"' -fPIC -funwind-tables -O2 -Wall $(INCLUDES)
 LDFLAGS      := -m elf_x86_64 -pie --script $(OO_PS4_TOOLCHAIN)/link.x \
                 --eh-frame-hdr -L$(OO_PS4_TOOLCHAIN)/lib \
@@ -87,10 +87,3 @@ $(BUILD_DIR)/jbc/%.o: $(JBC_DIR)/%.c $(wildcard $(JBC_DIR)/*.h)
 	$(CC) $(CFLAGS) -mno-red-zone -ffreestanding -c $< -o $@
 
 $(BUILD_DIR)/system_access.o: $(wildcard $(JBC_DIR)/*.h)
-
-$(BUILD_DIR)/sqlite/sqlite3.c: tools/sqlite_source.py
-	python3 $< $(BUILD_DIR)/sqlite
-
-$(BUILD_DIR)/toolset.o: $(BUILD_DIR)/sqlite/sqlite3.c
-$(BUILD_DIR)/sqlite.o: $(BUILD_DIR)/sqlite/sqlite3.c tools/sqlite_flags
-	$(CC) $(CFLAGS) -Os @tools/sqlite_flags -c $< -o $@

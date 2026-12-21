@@ -1,3 +1,4 @@
+#include <errno.h>
 #include "integrity.h"
 #include "ui_fb.h"
 #include <stdio.h>
@@ -74,7 +75,8 @@ bool tree_record(const char *path,Sha256 *file){
     sha_end(file,records[count++]);
     return true;
 }
-bool tree_read(const char *path,uint64_t size){
+bool tree_read(const char *path,uint64_t size,unsigned char *digest,
+               bool (*progress)(const char *,uint64_t,uint64_t)){
     if(!offset)return true;
     static unsigned char buf[256*1024];
     FILE *f=fopen(path,"rb");
@@ -83,9 +85,11 @@ bool tree_read(const char *path,uint64_t size){
     size_t n;
     while((n=fread(buf,1,sizeof buf,f))){
         sha_add(&s,buf,n);
-        if(s.len%(32u*1024*1024)==0)ui_set_progress(NULL,"Проверка SHA-256",s.len,size);
+        if(progress && !progress("Проверка SHA-256",s.len,size)){fclose(f);errno=ECANCELED;return false;}
+        if(!progress && s.len%(32u*1024*1024)==0)ui_set_progress(NULL,"Проверка SHA-256",s.len,size);
     }
     bool ok=!ferror(f) && s.len==size;
+    if(digest && ok){Sha256 copy=s;sha_end(&copy,digest);}
     return fclose(f)==0 && ok && tree_record(path,&s);
 }
 static int compare(const void *a,const void *b){return memcmp(a,b,32);}
