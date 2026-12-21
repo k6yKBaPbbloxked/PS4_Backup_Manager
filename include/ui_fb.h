@@ -32,7 +32,6 @@ typedef struct {
     int usb_count, selected_usb;
     char backup_store[128];
     bool usb_backup;
-    char update_path[128];
     bool update_confirm;
     bool update_downloading;
     uint64_t disk_free_bytes;

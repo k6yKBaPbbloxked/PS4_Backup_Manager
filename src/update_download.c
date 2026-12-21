@@ -112,13 +112,21 @@ static int redirect_url(int req,char *out,size_t cap){
     return -6;
 }
 // Only an object ID can come from the release notes. The origin is fixed.
-static int mirror_url(const char *json,char url[256]){
-    const char *body=strstr(json,"\"body\"");
-    const char *p=body?strstr(body,"PKG-BLOB="):NULL;
-    if(!p)return 0;
-    p+=strlen("PKG-BLOB=");
-    if(strspn(p,"0123456789abcdef")!=40 || (p[40]!=' ' && p[40]!='"'))return 0;
-    snprintf(url,256,BLOBS "%.40s",p);
+static bool note_hash(const char *json,const char *label,char *out,size_t n){
+    const char *body=release_version(json);
+    if(!body)return false;
+    const char *end=strchr(body,'"'),*p=strstr(body,label);
+    if(!end || !p || p>=end)return false;
+    p+=strlen(label);
+    if((size_t)(end-p)<n || strspn(p,"0123456789abcdef")!=n ||
+       (p[n]!=' ' && p[n]!='"'))return false;
+    memcpy(out,p,n);out[n]=0;
+    return true;
+}
+static int mirror_url(const char *json,bool patch,char url[256]){
+    char id[41];
+    if(!note_hash(json,patch?"PATCH-BLOB=":"PKG-BLOB=",id,40))return 0;
+    snprintf(url,256,BLOBS "%s",id);
     return 1;
 }
 static int http_get(int ctx,const char *url,FILE *dst,char *json,size_t limit,
@@ -192,7 +200,7 @@ done:
 }
 // Only consume the first release and its named PKG asset. GitHub returns the
 // newest release first, including prereleases used by this project's CI.
-static int metadata(const char *json,char tag[80],char digest[65],uint64_t *size,char asset_name[24]){
+static int metadata(const char *json,char tag[80],char digest[65],uint64_t *size,const char *asset_name){
     const char *release=strstr(json,"\"tag_name\"");
     if(!release)return -10;
     release=strchr(release,':');if(!release)return -10;
@@ -204,10 +212,14 @@ static int metadata(const char *json,char tag[80],char digest[65],uint64_t *size
         (release[i]>='A'&&release[i]<='Z') || (release[i]>='0'&&release[i]<='9') ||
         release[i]=='-' || release[i]=='_' || release[i]=='.'))return -10;
     memcpy(tag,release,n);tag[n]=0;
-    const char *asset=strstr(end,"\"name\":\"PS4BACKUP.pkg\"");
-    if(!asset)asset=strstr(end,"\"name\": \"PS4BACKUP.pkg\"");
+    char needle[64];
+    snprintf(needle,sizeof needle,"\"name\":\"%s\"",asset_name);
+    const char *asset=strstr(end,needle);
+    if(!asset){
+        snprintf(needle,sizeof needle,"\"name\": \"%s\"",asset_name);
+        asset=strstr(end,needle);
+    }
     if(!asset)return -11;
-    strcpy(asset_name,"PS4BACKUP.pkg");
     const char *next=strstr(asset+7,"\"name\"");
     const char *d=strstr(asset,"\"digest\"");
     if(!d || (next && d>next))return -12;
@@ -221,16 +233,6 @@ static int metadata(const char *json,char tag[80],char digest[65],uint64_t *size
     s=strchr(s,':');if(!s)return -13;
     *size=strtoull(s+1,NULL,10);
     return *size>=65536 && *size<=MAX_PKG ? 0 : -13;
-}
-static int matches(const char *path,uint64_t size,const char *digest){
-    struct stat st;if(readable_info(path,&st) || !S_ISREG(st.st_mode) || (uint64_t)st.st_size!=size)return 0;
-    FILE *f=fopen(path,"rb");if(!f)return 0;
-    Sha256 sha;sha_init(&sha);unsigned char buf[16384],hash[32];size_t n;
-    while((n=fread(buf,1,sizeof buf,f)))sha_add(&sha,buf,n);
-    int ok=!ferror(f);fclose(f);if(!ok)return 0;
-    sha_end(&sha,hash);char hex[65];
-    for(int i=0;i<32;i++)snprintf(hex+2*i,3,"%02x",hash[i]);
-    return !strcmp(hex,digest);
 }
 static FILE *open_partial(const char *path,char partial[176]){
     // Do not truncate files left behind by a crash or another process.
@@ -248,9 +250,11 @@ static FILE *open_partial(const char *path,char partial[176]){
     }
     return NULL;
 }
-int update_pkg_download(char *out,size_t cap){
-    if(!out || !cap)return -1;
-    out[0]=0;
+int update_pkg_download(UpdateOffer *offer,bool force_full){
+    if(!offer)return -1;
+    memset(offer,0,sizeof *offer);
+    char *out=offer->path;
+    size_t cap=sizeof offer->path;
     int net=-1,ssl=-1,ctx=-1,rc=-1;
     char *json=NULL;
     if(sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_NET)<0 ||
@@ -264,27 +268,43 @@ int update_pkg_download(char *out,size_t cap){
     rc=sceHttpsLoadCert(ctx,ca_count,ca_refs,NULL,NULL);
     if(rc<0)goto done;
     json=malloc(128*1024+1);if(!json){rc=-20;goto done;}
-    uint64_t count=0,size=0;char tag[80],digest[65],asset_name[24];
+    uint64_t count=0,size=0;char tag[80],digest[65];
     rc=http_get(ctx,RELEASES,NULL,json,128*1024,NULL,&count);if(rc<0)goto done;
-    rc=metadata(json,tag,digest,&size,asset_name);if(rc<0)goto done;
+    const char *version=release_version(json);
+    if(!version){rc=-10;goto done;}
+    memcpy(offer->version,version,5);
     if(update_release_is_current(json,APP_VERSION)){
-        log_msg("Обновление: установленная версия %s, релиз %s; загрузка не нужна",APP_VERSION,tag);
+        log_msg("Обновление: установленная версия %s, релиз %s; загрузка не нужна",APP_VERSION,offer->version);
         rc=2;goto done;
     }
-    char api_url[256],url[256];int mirror=mirror_url(json,api_url);
+    const char *asset_name="PS4BACKUP.pkg";
+    if(!force_full && note_hash(json,"PATCH-BASE=",offer->base,64) &&
+       !metadata(json,tag,digest,&size,"PS4BACKUP_PATCH.pkg")){
+        ui_set_progress("Обновление","Проверка установленного приложения",0,0);
+        if(update_base_matches(offer->base)){
+            asset_name="PS4BACKUP_PATCH.pkg";
+            offer->patch=true;
+        }else log_msg("База патча не совпала или недоступна. Выбран полный PKG.");
+    }
+    rc=metadata(json,tag,digest,&size,asset_name);if(rc<0)goto done;
+    strcpy(offer->digest,digest);offer->size=size;
+    log_msg("GitHub %s / %s / %s",tag,offer->version,asset_name);
+    char api_url[256],url[256];int mirror=mirror_url(json,offer->patch,api_url);
     snprintf(url,sizeof url,BASE "%s/%s",tag,asset_name);
     const char *dirs[]={UPDATE_DIR1,UPDATE_DIR2};
     char path[160],partial[176];FILE *f=NULL;
     for(unsigned i=0;i<2;i++){
         snprintf(path,sizeof path,"%s/%s",dirs[i],asset_name);
-        if(matches(path,size,digest)){
+        if(update_matches(path,size,digest)){
+            if(!update_identity(path,offer)){rc=-16;goto done;}
             if(strlen(path)+1>cap){rc=-18;goto done;}
             strcpy(out,path);rc=0;goto done;
         }
     }
     for(int i=0;i<8;i++){
         snprintf(path,sizeof path,USB_MOUNT_PREFIX "%d/%s",i,asset_name);
-        if(matches(path,size,digest)){
+        if(update_matches(path,size,digest)){
+            if(!update_identity(path,offer)){rc=-16;goto done;}
             if(strlen(path)+1>cap){rc=-18;goto done;}
             strcpy(out,path);rc=0;goto done;
         }
@@ -315,22 +335,14 @@ int update_pkg_download(char *out,size_t cap){
     if(rc==0 && strcmp(hex,digest))rc=-15;
     if(rc==0){
         ui_set_progress("Обновление","Проверка PKG",count,size);
-        if(!matches(partial,size,digest))rc=-15;
+        if(!update_matches(partial,size,digest))rc=-15;
     }
-    if(rc==0){
-        // Header check before replacing a previously staged package.
-        FILE *check=fopen(partial,"rb");unsigned char head[0x80];
-        if(!check || fread(head,1,sizeof head,check)!=sizeof head ||
-           memcmp(head,"\177CNT",4) || memcmp(head+0x40,"IV0000-CUSA99001_00-CUSTOMBACKUP0000",36) ||
-           ((unsigned)head[0x74]<<24 | (unsigned)head[0x75]<<16 |
-            (unsigned)head[0x76]<<8 | head[0x77]) != 0x1a)rc=-16;
-        if(check)fclose(check);
-    }
+    if(rc==0 && !update_identity(partial,offer))rc=-16;
     if(rc==0){
         // Preserve the old staged package if replacement fails.
         char old[180];snprintf(old,sizeof old,"%s.previous",path);
-        struct stat st;int had=stat(path,&st)==0;
-        if(had && rename(path,old)!=0)rc=-17;
+        struct stat st;int had=readable_info(path,&st)==0;
+        if((!had && errno!=ENOENT) || (had && (!S_ISREG(st.st_mode) || rename(path,old)!=0)))rc=-17;
         else if(rename(partial,path)!=0){if(had)rename(old,path);rc=-17;}
         else {strcpy(out,path);rc=1;notify_ps4("Обновление загружено");}
     }

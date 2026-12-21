@@ -1,30 +1,42 @@
+// Exercise the real metadata, SHA and install path. Only system calls are mocked.
 #include "update_pkg.h"
 #include <assert.h>
 #include <stdio.h>
-#include <string.h>
 #include <stdint.h>
+#include <string.h>
 #include <sys/stat.h>
-static int installs;
-static int installed_is_app=1;
-int32_t sceAppInstUtilInitialize(void){return 0;}
-int32_t sceAppInstUtilTerminate(void){return 0;}
-int32_t sceAppInstUtilGetTitleIdFromPkg(const char*p,char*id,int32_t*app){(void)p;strcpy(id,"CUSA99001");*app=installed_is_app;return 0;}
-int32_t sceAppInstUtilAppInstallPkg(const char*p,void*r){(void)p;(void)r;installs++;return 0;}
-int readable_info(const char*p,struct stat*s){return stat(p,s);}
-int main(void){
- char path[128];assert(!update_pkg_find(path,sizeof path));
- assert(!mkdir(UPDATE_DIR1,0700));
- unsigned char h[0x10000]={0};memcpy(h,"\177CNT",4);
- h[0x77]=0x1a;
- memcpy(h+0x40,"IV0000-CUSA99001_00-CUSTOMBACKUP0000",36);
- FILE*f=fopen(UPDATE_DIR1 "/PS4BACKUP.pkg","wb");assert(f);assert(fwrite(h,1,sizeof h,f)==sizeof h);fclose(f);
- assert(update_pkg_find(path,sizeof path));assert(!update_pkg_install(path) && installs==1);
- h[0x77]=0x1e;installed_is_app=0;
- f=fopen(UPDATE_DIR1 "/PS4BACKUP_PATCH.pkg","wb");assert(f);assert(fwrite(h,1,sizeof h,f)==sizeof h);fclose(f);
- assert(update_pkg_find(path,sizeof path) && !strstr(path,"PATCH.pkg"));
- assert(update_pkg_install(UPDATE_DIR1 "/PS4BACKUP_PATCH.pkg")<0 && installs==1);
- h[0x41]='X';f=fopen(path,"wb");assert(f);fwrite(h,1,sizeof h,f);fclose(f);
- assert(!update_pkg_find(path,sizeof path));
- assert(update_pkg_install(UPDATE_DIR1 "/PS4BACKUP_PATCH.pkg")<0 && installs==1);
- puts("PASS: full update identity, reject incompatible patch and corrupt package");
+#include <unistd.h>
+static int installs,submit,initializations,terminations;
+static const char *title="CUSA99001";
+int32_t sceAppInstUtilInitialize(void){initializations++;return 0;}
+int32_t sceAppInstUtilTerminate(void){terminations++;return 0;}
+int32_t sceAppInstUtilGetTitleIdFromPkg(const char*p,char*id,int32_t*app){
+    strcpy(id,title);*app=strstr(p,"PATCH")==NULL;return 0;
+}
+int32_t sceAppInstUtilAppInstallPkg(const char*p,void*r){assert(p && !r);installs++;return submit;}
+int readable_info(const char*p,struct stat*s){return lstat(p,s);}
+int file_info(int fd,struct stat*s){return fstat(fd,s);}
+
+int main(int argc,char **argv){
+    assert(argc==7);
+    UpdateOffer offer={0};
+    strcpy(offer.base,argv[1]);strcpy(offer.version,argv[2]);
+    for(int patch=0;patch<2;patch++){
+        strcpy(offer.path,argv[3+patch*2]);strcpy(offer.digest,argv[4+patch*2]);
+        struct stat st;assert(!stat(offer.path,&st));offer.size=st.st_size;
+        offer.patch=patch;
+        assert(update_identity(offer.path,&offer));
+        submit=0;assert(!update_pkg_install(&offer));
+        submit=(int32_t)0x80990050;
+        assert(update_pkg_install(&offer)==submit);
+        title="CUSA99999";assert(update_pkg_install(&offer)==-16);title="CUSA99001";
+        offer.patch=!patch;assert(update_pkg_install(&offer)==-16);offer.patch=patch;
+        offer.digest[0]='X';assert(update_pkg_install(&offer)==-16);
+        strcpy(offer.digest,argv[4+patch*2]);
+        strcpy(offer.version,"01.39");assert(update_pkg_install(&offer)==-16);
+        strcpy(offer.version,argv[2]);
+    }
+    offer.base[0]='X';assert(update_pkg_install(&offer)==-21);
+    assert(installs==4 && initializations==6 && terminations==6);
+    puts("PASS: built full and patch accepted by updater, wrong title, base, hash, version, type and installer refusal");
 }

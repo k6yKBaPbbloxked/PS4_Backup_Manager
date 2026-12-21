@@ -196,7 +196,7 @@ static void drive_symbol(int x, int y) {
 static void menu(void) {
     const char *names[] = {"Создать копию", "Восстановить копию", "Проводник", "Телефон MTP", "С PS4 на USB", "С USB на PS4", "Журнал", "Обновление"};
     const char *details[] = {"Выбрать категории данных", "Вернуть файлы с PS4 или USB",
-                             "Добавить файлы и папки", "Передать файлы по USB с Android", "Скопировать архив на флешку", "Перенести архив без установки", "Последние события и ошибки", "Проверить версию на GitHub"};
+                             "Добавить файлы и папки", "Передать файлы по USB с Android", "Скопировать архив на флешку", "Перенести архив без установки", "Последние события и ошибки", "Обновить через GitHub"};
     for (int i=0;i<MAX_MENU_ITEMS;++i){
         int y = 276+i*76;
         bool selected = i == state.menu_index;
@@ -225,6 +225,16 @@ static void panel(void) {
         box(972,540,806,12,INK,200);
         box(972,540,(int)(806*fraction),12,AQUA,256);
         label(972,620,1800,0,WHITE,state.current_item);
+        return;
+    }
+    if (state.menu_index == UPDATE) {
+        label(975,394,1790,2,WHITE,"Обновление");
+        label(975,471,1790,1,AQUA,"X / Enter  Обновить");
+        label(975,540,1790,0,WHITE,"Подходящий патч установится автоматически.");
+        label(975,588,1790,0,WHITE,"Если система примет запрос, приложение");
+        label(975,630,1790,0,WHITE,"закроется. Дождитесь конца установки.");
+        label(975,715,1790,0,AQUA,"Треугольник / F5  Полный PKG");
+        label(975,765,1790,0,ICE,"Для полного пакета нужно подтверждение.");
         return;
     }
     if (state.menu_index == FILES) {
@@ -354,7 +364,7 @@ static void footer(void) {
     if (state.menu_index==UPDATE) {
         label(116,997,1800,0,WHITE,state.update_confirm ?
               "OPTIONS / F9  Установить    Круг / Esc  Отменить" :
-              "X / Enter  Проверить версию    Квадрат / F2  Журнал    Круг / Esc  Назад");
+              "X / Enter  Обновить    Треугольник / F5  Полный PKG    Квадрат / F2  Журнал    Круг / Esc  Назад");
         return;
     }
     if(state.keyboard){
@@ -907,7 +917,7 @@ static void compose(void) {
     memcpy(screen,backdrop,sizeof(screen));
     layers(143,102,AQUA);
     label(200,114,965,1,WHITE,"PS4 Custom Backup");
-    label(542,112,800,0,ICE,"01.39");
+    label(542,112,800,0,ICE,"01.40");
     if (state.active_user_name[0]) label(1020,112,1430,0,ICE,state.active_user_name);
     bool connected = state.usb_path[0] != 0;
     dot(1517,103,7,connected ? 0xff5dffd7 : 0xffffcd83);
@@ -960,7 +970,7 @@ static void compose(void) {
     menu();
     panel();
     if(state.update_downloading){ footer(); return; }
-    if(state.menu_index==UPDATE && !state.status[0]) label(116,915,1788,0,AQUA,state.update_confirm?"OPTIONS / F9 - установить    Круг / Esc - отменить":"Новый PKG загрузится после проверки версии. Установка по подтверждению.");
+    if(state.menu_index==UPDATE && !state.status[0]) label(116,915,1788,0,AQUA,state.update_confirm?"OPTIONS / F9 - установить    Круг / Esc - отменить":"Проверяем версию, совместимость и SHA-256 перед установкой.");
     else if (state.pad_missing && !state.keyboard && !state.status[0]) label(116,915,1788,0,0xffffd6a0,"Используйте клавиатуру или DualShock 4");
     else if (state.status[0]) label(116,915,1788,0,state.failed ? 0xffffd6a0 : AQUA,state.status);
     else if (!state.busy && state.menu_index == CREATE) {

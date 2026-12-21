@@ -589,6 +589,25 @@ static void restore_input(UiState *s,uint32_t key){
     ui_render();
 }
 
+static UpdateOffer staged;
+static bool exit_for_update;
+static void submit_update(UiState *state){
+    state->update_confirm=false;
+    state->busy=state->update_downloading=true;
+    ui_set_progress(NULL,"Проверка перед установкой",0,0);
+    int rc=update_pkg_install(&staged);
+    state->busy=state->update_downloading=false;
+    log_msg("AppInstUtil %s / %s / 0x%08X",staged.version,staged.path,(unsigned)rc);
+    state->failed=rc!=0;
+    if(rc){
+        snprintf(state->status,sizeof state->status,
+                 "Установка не запущена (0x%08X). См. журнал.",(unsigned)rc);
+    }else{
+        snprintf(state->status,sizeof state->status,"Запрос принят. Закрываем приложение.");
+        exit_for_update=true;
+    }
+}
+
 static void handle_input(UiState *state, uint32_t buttons) {
     if(restore.page!=R_CLOSED){ restore_input(state,buttons); return; }
     if(state->stock_preview){
@@ -778,14 +797,14 @@ static void handle_input(UiState *state, uint32_t buttons) {
         restore_list(0,"");
         if(!restore.slots)restore_list(1,"");
         for(int i=0;!restore.slots && i<state->usb_count;i++)restore_list(i+2,state->usb_mounts[i]);
-    } else if(state->menu_index==UPDATE && (buttons & ORBIS_PAD_BUTTON_CROSS)){
+    } else if(state->menu_index==UPDATE && (buttons & (ORBIS_PAD_BUTTON_CROSS|ORBIS_PAD_BUTTON_TRIANGLE))){
         state->busy=true;
         state->update_downloading=true;
         state->update_confirm=false;
         state->status[0]=0;
         state->failed=false;
         ui_set_progress("Обновление","Подключение к GitHub",0,0);
-        int rc=update_pkg_download(state->update_path,sizeof state->update_path);
+        int rc=update_pkg_download(&staged,(buttons&ORBIS_PAD_BUTTON_TRIANGLE)!=0);
         state->busy=false;
         state->update_downloading=false;
         if(rc<0){
@@ -812,15 +831,14 @@ static void handle_input(UiState *state, uint32_t buttons) {
             state->update_confirm=false;
             snprintf(state->status,sizeof state->status,"Уже установлена последняя версия");
             notify_ps4("Уже установлена последняя версия");
+        }else if(staged.patch){
+            submit_update(state);
         }else{
             state->update_confirm=true;
-            snprintf(state->status,sizeof state->status,"PKG проверен: %s / OPTIONS / F9 - установить",state->update_path);
+            snprintf(state->status,sizeof state->status,"Полный PKG %s проверен. OPTIONS / F9 для установки.",staged.version);
         }
     } else if(state->menu_index==UPDATE && state->update_confirm && (buttons & ORBIS_PAD_BUTTON_OPTIONS)){
-        int rc=update_pkg_install(state->update_path);
-        state->update_confirm=false;
-        snprintf(state->status,sizeof state->status,"Установка PKG: %s (%d)",rc<0?"ошибка":"запущена",rc);
-        log_msg("Обновление %s: %d",state->update_path,rc);
+        submit_update(state);
     } else if (buttons & ORBIS_PAD_BUTTON_CIRCLE) {
         state->update_confirm=false;
         state->menu_index=CREATE;
@@ -880,11 +898,11 @@ static void handle_input(UiState *state, uint32_t buttons) {
 
 int main(void) {
     if (!ui_init()) {
-        notify_ps4("PS4 Custom Backup 01.39: VideoOut initialization failed");
+        notify_ps4("PS4 Custom Backup 01.40: VideoOut initialization failed");
         return 1;
     }
     UiState *state = ui_get_state();
-    log_msg("Интерфейс запущен: 01.39");
+    log_msg("Интерфейс запущен: 01.40");
     /* Run before UserService, Pad and source scanning. UI is ready for diagnostics. */
     ui_render();
     int trust_result = update_trust_prepare();
@@ -914,7 +932,6 @@ int main(void) {
     state->pad_missing = pad < 0;
     refresh(state);
     discover_imports();
-    update_pkg_find(state->update_path,sizeof state->update_path);
     ui_render();
 
     unsigned ticks = 0;
@@ -950,6 +967,7 @@ int main(void) {
             }
         }
         if(key){ state->keyboard=true; handle_input(state,key); }
+        if(exit_for_update)break;
         if (++ticks % 180 == 0) {
             if (refresh_usb(state)) {
                 if(restore.page!=R_CLOSED && restore.page!=R_RESULT && restore.source>=2){
@@ -975,4 +993,12 @@ int main(void) {
         sceKernelUsleep(16000);
     }
 
+    // All work in this loop is synchronous. Leave the staged PKG for the OS.
+    log_close();
+    if(keyboard>=0)sceKeyboardClose(keyboard);
+    if(pad>=0)scePadClose(pad);
+    if(user_init==0)sceUserServiceTerminate();
+    sceKernelUsleep(350000);
+    ui_shutdown();
+    return 0;
 }

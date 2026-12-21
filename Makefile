@@ -8,7 +8,7 @@ endif
 TITLE        := PS4 Custom Backup
 TITLE_ID     := CUSA99001
 CONTENT_ID   := IV0000-$(TITLE_ID)_00-CUSTOMBACKUP0000
-VERSION      := 01.39
+VERSION      := 01.40
 PKG_NAME     := PS4BACKUP.pkg
 
 CC           := clang
@@ -36,7 +36,7 @@ LIBS         := -lc -lkernel -lSceSystemService -lScePad -lSceVideoOut -lSceUser
 
 all: $(PKG_NAME)
 
-$(BUILD_DIR)/%.o: $(SRC_DIR)/%.c $(wildcard include/*.h)
+$(BUILD_DIR)/%.o: $(SRC_DIR)/%.c Makefile $(wildcard include/*.h)
 	@mkdir -p $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
@@ -87,3 +87,15 @@ $(BUILD_DIR)/jbc/%.o: $(JBC_DIR)/%.c $(wildcard $(JBC_DIR)/*.h)
 	$(CC) $(CFLAGS) -mno-red-zone -ffreestanding -c $< -o $@
 
 $(BUILD_DIR)/system_access.o: $(wildcard $(JBC_DIR)/*.h)
+
+# Current cumulative patch line. Keep the SHA pinned to the published base.
+BASE_PKG ?= build/01.39.pkg
+BASE_SHA := 439ee91085b69622dfe804db6851bc697aa1deadaabdb76d76a78e9a66db23bf
+.PHONY: patch
+patch: $(PKG_NAME)
+	bash tools/patch-build.sh "$(BASE_PKG)" "$(BASE_SHA)" 01.39 "$(VERSION)"
+	$(PKG_TOOL) pkg_validate --verbose PS4BACKUP_PATCH.pkg > $(BUILD_DIR)/patch-validation.log
+	cat $(BUILD_DIR)/patch-validation.log
+	grep -qF '[OK]' $(BUILD_DIR)/patch-validation.log
+	! grep -E '^\[[^]]+\]' $(BUILD_DIR)/patch-validation.log | grep -vF '[OK]'
+	bash tests/patch.sh "$(BASE_PKG)" "$(BASE_SHA)" "$(VERSION)"
