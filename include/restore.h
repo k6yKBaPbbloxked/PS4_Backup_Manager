@@ -1,7 +1,7 @@
 #pragma once
 #include "backup_engine.h"
 
-enum RestorePage { R_CLOSED, R_SLOTS, R_CHECK, R_FILES, R_CONFIRM, R_WRITE, R_RESULT };
+enum RestorePage { R_CLOSED, R_SLOTS, R_BROWSE, R_CHECK, R_FILES, R_CONFIRM, R_WRITE, R_RESULT };
 enum RestoreStatus { R_NEW, R_DUP, R_CONFLICT, R_LOCKED, R_UNREADABLE };
 enum RestoreTarget { R_DATA, R_USER, R_ORIGINAL, R_TARGETS };
 typedef struct {

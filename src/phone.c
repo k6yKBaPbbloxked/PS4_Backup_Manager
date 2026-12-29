@@ -313,7 +313,7 @@ retry_path:
     *end=0;browse(path);
     if(strcmp(E.cwd,path)){strcpy(E.message,"MTP: файл получен. Откройте папку импорта");return;}
     for(int i=0;i<E.count;i++)if(!strcmp(strrchr(E.items[i].path,'/')+1,end+1))E.row=i;
-    strcpy(E.message,"Импорт завершён. Влево + X  Добавить файл в копию");
+    strcpy(E.message,"Файл получен. Откройте «Создать копию» для выбора файлов");
 }
 // ObjectInfo uses a one-byte character count followed by UTF-16LE including NUL.
 static int wire_name(const char *name,uint8_t *dst){

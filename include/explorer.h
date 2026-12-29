@@ -8,6 +8,7 @@ typedef struct { char path[PATH_CAP]; bool dir; int error; uint64_t size; } Item
 typedef struct {
     bool open, mark, incomplete;
     char cwd[PATH_CAP], message[192];
+    const char *hint;
     int row, count, picked;
     Item items[PICK_MAX];
     char paths[PICK_MAX][PATH_CAP];

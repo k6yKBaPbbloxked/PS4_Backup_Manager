@@ -1,3 +1,4 @@
+#include "archive_browser.h"
 #include "restore.h"
 #include "system_access.h"
 #include "update_pkg.h"
@@ -414,6 +415,12 @@ static void choose_categories(UiState *s,uint32_t buttons){
         }
         return;
     }
+    if(!s->reviewing && !s->picking && (buttons&ORBIS_PAD_BUTTON_L1)){
+        s->category=EXTRA;
+        browse("/");
+        if(!explorer.open)snprintf(s->status,sizeof s->status,"Нет доступа к корню");
+        return;
+    }
     if(!s->reviewing && !s->picking && (buttons&ORBIS_PAD_BUTTON_R1)){import_menu(s);return;}
     if(s->picking){
         int n=s->item_rows;
@@ -547,6 +554,11 @@ static bool show_stock(UiState *s,const char *path){
 }
 static void restore_input(UiState *s,uint32_t key){
     Restore *r=&restore;
+    if(r->page==R_BROWSE){
+        archive_browser_key(key);
+        ui_render();
+        return;
+    }
     if(key&ORBIS_PAD_BUTTON_CIRCLE){
         if(r->page==R_CONFIRM)r->page=R_FILES;
         else if(r->page==R_FILES || r->page==R_RESULT)restore_list(r->source,r->usb);
@@ -563,7 +575,9 @@ static void restore_input(UiState *s,uint32_t key){
         }else if(r->slots){
             if(key&ORBIS_PAD_BUTTON_UP)r->slot=(r->slot+r->slots-1)%r->slots;
             if(key&ORBIS_PAD_BUTTON_DOWN)r->slot=(r->slot+1)%r->slots;
-            if(key&ORBIS_PAD_BUTTON_CROSS){
+            if(key&ORBIS_PAD_BUTTON_SQUARE){
+                archive_browser_open(stock_progress);
+            }else if(key&ORBIS_PAD_BUTTON_CROSS){
                 r->page=R_CHECK;
                 ui_set_progress(NULL,"Чтение архива",0,0);
                 r->page=restore_plan(stock_progress)?R_FILES:R_SLOTS;
@@ -712,7 +726,12 @@ static void handle_input(UiState *state, uint32_t buttons) {
                   !explorer.items[explorer.row].dir)){
             const char *path=(buttons & ORBIS_PAD_BUTTON_OPTIONS)?explorer.cwd:explorer.items[explorer.row].path;
             show_stock(state,path);
-        }else browse_key(buttons);
+        }else if(buttons & (ORBIS_PAD_BUTTON_CROSS|ORBIS_PAD_BUTTON_RIGHT)){
+            browse_key(ORBIS_PAD_BUTTON_RIGHT);
+        }else{
+            uint32_t nav=buttons&(ORBIS_PAD_BUTTON_UP|ORBIS_PAD_BUTTON_DOWN|ORBIS_PAD_BUTTON_CIRCLE|ORBIS_PAD_BUTTON_R1);
+            if(nav)browse_key(nav);
+        }
         if(!explorer.open && !state->stock_preview)state->stock_browse=false;
         ui_render();return;
     }
@@ -728,7 +747,7 @@ static void handle_input(UiState *state, uint32_t buttons) {
     }
     if(!state->choosing && !explorer.open && state->menu_index==IMPORT_USB &&
        (buttons & ORBIS_PAD_BUTTON_SQUARE)){
-        if(!state->usb_path[0])snprintf(state->status,sizeof state->status,"Выберите USB и нажмите □ / F2");
+        if(!state->usb_path[0])snprintf(state->status,sizeof state->status,"Выберите USB и нажмите Квадрат / F2");
         else{
             char folder[128];
             snprintf(folder,sizeof folder,"%s/PS4/EXPORT/BACKUP",state->usb_path);
@@ -748,6 +767,10 @@ static void handle_input(UiState *state, uint32_t buttons) {
         browse_key(ORBIS_PAD_BUTTON_R1);
     }else if(explorer.open && phone_active()){
         phone_key(buttons);
+        if(!phone_active() && state->menu_index==PHONE && !state->choosing){
+            explorer.open=false;
+            snprintf(state->status,sizeof state->status,"%s",explorer.message[0]?explorer.message:"Телефон отключён");
+        }
     }else if(explorer.open && !state->source_picker && !strcmp(explorer.cwd,"/") && (buttons & ORBIS_PAD_BUTTON_SQUARE)){
         phone_start();
     }else if(state->source_picker && explorer.open){
@@ -770,8 +793,8 @@ static void handle_input(UiState *state, uint32_t buttons) {
     }else if (explorer.open) {
         if ((buttons & ORBIS_PAD_BUTTON_OPTIONS) && explorer.picked) {
             explorer.open = false;
+            state->mask=state->choosing?(state->mask|CATEGORY(EXTRA)):CATEGORY(EXTRA);
             state->choosing=true;
-            state->mask=CATEGORY(EXTRA);
             state->menu_index=CREATE;
             review_categories(state);
         } else {
@@ -846,11 +869,10 @@ static void handle_input(UiState *state, uint32_t buttons) {
     } else if (state->menu_index == PHONE && (buttons & ORBIS_PAD_BUTTON_CROSS)) {
         browse("/");
         if(explorer.open)phone_start();
-        else snprintf(state->status,sizeof state->status,"Проводник недоступен для MTP");
-    } else if ((state->menu_index == FILES && (buttons & ORBIS_PAD_BUTTON_CROSS)) ||
-               ((state->menu_index==CREATE || state->menu_index==FILES) && (buttons & ORBIS_PAD_BUTTON_LEFT))) {
-        browse("/");
-        if (!explorer.open) snprintf(state->status,sizeof state->status,"Нет доступа к корневой папке");
+        if(!phone_active()){
+            explorer.open=false;
+            snprintf(state->status,sizeof state->status,"%s",explorer.message[0]?explorer.message:"Телефон недоступен");
+        }
     } else if (buttons & ORBIS_PAD_BUTTON_TRIANGLE) {
         refresh(state);
     } else if (buttons & (ORBIS_PAD_BUTTON_UP | ORBIS_PAD_BUTTON_DOWN)) {
@@ -875,9 +897,7 @@ static void handle_input(UiState *state, uint32_t buttons) {
             clear_filters();
             state->mask=explorer.picked ? CATEGORY(EXTRA) : 0;
             state->picking=false;
-            DIR *active=open_folder(user_source());
-            if(active)closedir(active);
-            else if(!explorer.picked)import_menu(state);
+            state->import_picker=false;
         }
         else if ((state->menu_index == ARCHIVE || state->menu_index == IMPORT_USB) && state->backup_slot_count){
             state->cursor=0;
@@ -898,11 +918,11 @@ static void handle_input(UiState *state, uint32_t buttons) {
 
 int main(void) {
     if (!ui_init()) {
-        notify_ps4("PS4 Custom Backup 01.40: VideoOut initialization failed");
+        notify_ps4("PS4 Custom Backup 01.41: VideoOut initialization failed");
         return 1;
     }
     UiState *state = ui_get_state();
-    log_msg("Интерфейс запущен: 01.40");
+    log_msg("Интерфейс запущен: 01.41");
     /* Run before UserService, Pad and source scanning. UI is ready for diagnostics. */
     ui_render();
     int trust_result = update_trust_prepare();
@@ -979,7 +999,8 @@ int main(void) {
                     state->transfer_confirm=false;
                     view.offer=OFFER_NONE;
                 }
-                if(state->usb_backup || !state->writable)scan_drive(state);
+                if(restore.page==R_CLOSED && !state->stock_browse && !state->stock_preview &&
+                   (state->usb_backup || !state->writable))scan_drive(state);
                 else if ((state->menu_index == ARCHIVE || state->menu_index==IMPORT_USB) && !state->preview) list_slots(state);
                 if (!state->result_open && !state->stock_preview) state->status[0] = 0;
                 if(state->stock_preview){
