@@ -17,7 +17,7 @@ sed -i "s|#define SECONDARY_ARCHIVE .*|#define SECONDARY_ARCHIVE \"$tmp/alternat
 sed -i "s|#define IMPORT_ROOT .*|#define IMPORT_ROOT \"$tmp/import\"|" "$tmp/include/backup_engine.h"
 sed -i 's|#define IMPORT_USB_PREFIX "/mnt/usb"|#define IMPORT_USB_PREFIX "usb_import"|' "$tmp/include/backup_engine.h"
 sed -i 's|#define USB_MOUNT_PREFIX "/mnt/usb"|#define USB_MOUNT_PREFIX "usb_mount"|' "$tmp/include/fs_utils.h"
-cc -O1 -fsanitize=address,undefined -no-pie -ffunction-sections -Wl,--gc-sections,--wrap=statfs -Itests -I"$tmp/include" -DRESTORE_PREFIX=\"$tmp/console\" tests/restore.c "$tmp"/src/{restore,explorer,fs_utils,backup_engine,stock_reader,sfo_parser,integrity}.c -o "$tmp/restore-test"
+cc -O1 -fsanitize=address,undefined -no-pie -ffunction-sections -Wl,--gc-sections,--wrap=statfs -Itests -I"$tmp/include" -DRESTORE_PREFIX=\"$tmp/console\" tests/restore.c "$tmp"/src/{restore,archive_browser,explorer,fs_utils,backup_engine,stock_reader,sfo_parser,integrity}.c -o "$tmp/restore-test"
 ASAN_OPTIONS=detect_leaks=0 python3 tests/restore.py "$tmp"
 rm -rf "$tmp/out" "$tmp/alternate" "$tmp/usb"
 cc -O1 -fsanitize=address,undefined -no-pie -ffunction-sections -Wl,--gc-sections,--wrap=statfs -Itests -I"$tmp/include" tests/engine.c "$tmp"/src/{explorer,fs_utils,backup_engine,stock_reader,sfo_parser,integrity}.c -o "$tmp/test"

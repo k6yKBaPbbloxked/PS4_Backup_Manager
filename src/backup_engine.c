@@ -1,3 +1,4 @@
+#include "archive_browser.h"
 #include "restore.h"
 #include "integrity.h"
 #define _GNU_SOURCE
@@ -1349,6 +1350,15 @@ static bool open_archive(const char *usb,const char *name,bool importing,bool se
 
 bool view_archive(const char *usb,const char *name,bool importing,bool secondary){
     return open_archive(usb,name,importing,secondary,false);
+}
+
+bool archive_index(const char *usb,const char *slot,bool secondary,StockProgress progress){
+    archive_progress=progress;
+    bool ok=open_archive(usb,slot,usb[0]!=0,secondary,true);
+    archive_progress=NULL;
+    // Looking at the snapshot never authorizes transfer or restore.
+    reviewed_hash[0]=0;
+    return ok && view.count>0 && (unsigned)view.count==view.total;
 }
 
 bool restore_view(const char *usb,const char *name,bool secondary,StockProgress progress){

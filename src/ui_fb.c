@@ -1,3 +1,4 @@
+#include "archive_browser.h"
 #include "restore.h"
 #include "ftp_import.h"
 #include "fs_utils.h"
@@ -143,11 +144,6 @@ static void icon(int index, int x, int y, uint32_t c) {
         line(x+16,y-4,x+2,y-4,2,c);
         line(x+2,y-4,x+6,y-23,2,c);
         break;
-    case FILES:
-        box(x-22,y-12,44,30,c,256);
-        box(x-22,y-19,19,9,c,256);
-        box(x-18,y-8,36,22,state.menu_index==FILES ? WHITE : INK,256);
-        break;
     case PHONE:
         box(x-17,y-24,34,48,c,256);box(x-14,y-20,28,37,INK,256);dot(x,y+21,2,INK);
         break;
@@ -194,21 +190,21 @@ static void drive_symbol(int x, int y) {
 }
 
 static void menu(void) {
-    const char *names[] = {"Создать копию", "Восстановить копию", "Проводник", "Телефон MTP", "С PS4 на USB", "С USB на PS4", "Журнал", "Обновление"};
-    const char *details[] = {"Выбрать категории данных", "Вернуть файлы с PS4 или USB",
-                             "Добавить файлы и папки", "Передать файлы по USB с Android", "Скопировать архив на флешку", "Перенести архив без установки", "Последние события и ошибки", "Обновить через GitHub"};
+    const char *names[] = {"Создать копию", "Восстановить копию", "Телефон MTP", "С PS4 на USB", "С USB на PS4", "Журнал", "Обновление"};
+    const char *details[] = {"Категории и свои файлы", "Просмотр и выбор файлов",
+                             "Передать файлы по USB с Android", "Скопировать архив на флешку", "Перенести архив без установки", "Последние события и ошибки", "Обновить через GitHub"};
     for (int i=0;i<MAX_MENU_ITEMS;++i){
-        int y = 276+i*76;
+        int y = 272+i*72;
         bool selected = i == state.menu_index;
-        box(116,y,752,72,selected ? WHITE : 0xff00133f,selected ? 248 : 115);
-        if (selected) box(116,y,8,72,AQUA,256);
+        box(116,y,752,68,selected ? WHITE : 0xff00133f,selected ? 248 : 115);
+        if (selected) box(116,y,8,68,AQUA,256);
         uint32_t color = selected ? INK : WHITE;
-        icon(i,183,y+36,color);
+        icon(i,183,y+34,color);
         label(244,y+31,833,1,color,names[i]);
-        label(244,y+60,833,0,selected ? 0xff315884 : ICE,details[i]);
+        label(244,y+57,833,0,selected ? 0xff315884 : ICE,details[i]);
         if (selected) {
-            line(812,y+31,822,y+41,2,color);
-            line(822,y+41,812,y+51,2,color);
+            line(812,y+24,822,y+34,2,color);
+            line(822,y+34,812,y+44,2,color);
         }
     }
 }
@@ -237,17 +233,6 @@ static void panel(void) {
         label(975,765,1790,0,ICE,"Для полного пакета нужно подтверждение.");
         return;
     }
-    if (state.menu_index == FILES) {
-        label(975,387,1790,2,WHITE,"Дополнительно");
-        snprintf(text,sizeof text,"Выбрано путей: %d",explorer.picked);
-        label(975,462,1790,1,AQUA,text);
-        label(975,540,1790,0,WHITE,"Влево и X  /  Добавить или убрать");
-        label(975,590,1790,0,WHITE,"Квадрат  /  Выбрать всё в папке");
-        label(975,640,1790,0,WHITE,"Треугольник  /  Вернуться в меню");
-        label(975,690,1790,0,WHITE,"OPTIONS  /  Просмотр выбранного");
-        label(975,790,1790,0,ICE,"Выбор действует до закрытия приложения");
-        return;
-    }
     if (state.menu_index == PHONE) {
         label(975,387,1790,2,WHITE,"Телефон через USB MTP");
         label(975,472,1790,0,WHITE,"Разблокируйте Android и включите «Передача файлов»");
@@ -259,7 +244,7 @@ static void panel(void) {
     if (state.menu_index == RESTORE) {
         label(975,387,1790,2,WHITE,"Восстановление");
         label(975,476,1790,0,AQUA,"X / Enter  Выбрать копию");
-        label(975,548,1790,0,WHITE,"Откройте архив PS4 Custom Backup V3.");
+        label(975,548,1790,0,WHITE,"Квадрат / F2 в списке откроет просмотр.");
         label(975,610,1790,0,ICE,"Выберите файлы и место восстановления.");
         label(975,692,1790,0,ICE,"Перед записью проверьте список конфликтов.");
         return;
@@ -281,7 +266,7 @@ static void panel(void) {
         label(987,460,1790,1,ICE,text);
         label(987,546,1790,2,WHITE,state.backup_slots[n]);
         label(987,619,1790,0,ICE,state.menu_index==IMPORT_USB?
-              "L1 / R1 USB    Влево / вправо Копия    □ / F2 Штатный .dat":
+              "L1 / R1 USB    Влево / вправо Копия    Квадрат / F2 Штатный .dat":
               "L1 / R1 USB    Влево / вправо Копия    X / Enter Просмотр");
         snprintf(text,sizeof text,"%s",state.menu_index==IMPORT_USB?
                  "Перенос архива. Игры и сохранения не применяются":"На USB в /PS4/EXPORT/BACKUP/");
@@ -311,9 +296,9 @@ static void panel(void) {
             label(1100,600,1800,0,AQUA,text);
         }
         snprintf(text,sizeof text,"USB %d/%d: %s",state.usb_count?state.selected_usb+1:0,state.usb_count,
-                 state.usb_path[0]?state.usb_path:"—");
+                 state.usb_path[0]?state.usb_path:"-");
         label(1100,711,1800,0,ICE,text);
-        label(1100,758,1800,0,ICE,"L1 / R1 USB; □ / F2 Выбрать папку или .dat; △ Обновить");
+        label(1100,758,1800,0,ICE,"L1 / R1 USB    Квадрат / F2   Папка или .dat");
         return;
     }
     const char *title = !connected ? "Проверьте доступ" :
@@ -404,16 +389,18 @@ static void draw_explorer(void) {
     if(!e->count) label(150,397,1770,1,ICE,phone_active() || e->incomplete?"Нет доступных элементов":"Папка пуста");
     for(int r=0;r<9 && top+r<e->count;r++){
         Item *it=&e->items[top+r];
-        bool here=top+r==e->row, checked=!phone_active() && marked(it->path);
+        bool here=top+r==e->row, checked=!state.stock_browse && !phone_active() && marked(it->path);
         int y=310+r*62;
         uint32_t color=here ? INK : WHITE;
         box(116,y,1688,57,here ? WHITE : 0xff00133f,here ? 250:120);
-        box(116,y,78,57,here && e->mark ? AQUA : INK,here && e->mark ? 256:76);
-        box(141,y+15,28,28,color,256);
-        box(144,y+18,22,22,here ? (e->mark ? AQUA : WHITE) : INK,256);
-        if(checked){
-            line(147,y+28,153,y+34,2,here ? INK:AQUA);
-            line(153,y+34,164,y+22,2,here ? INK:AQUA);
+        if(!state.stock_browse && !state.source_picker && !phone_active()){
+            box(116,y,78,57,here && e->mark ? AQUA : INK,here && e->mark ? 256:76);
+            box(141,y+15,28,28,color,256);
+            box(144,y+18,22,22,here ? (e->mark ? AQUA : WHITE) : INK,256);
+            if(checked){
+                line(147,y+28,153,y+34,2,here ? INK:AQUA);
+                line(153,y+34,164,y+22,2,here ? INK:AQUA);
+            }
         }
         if(it->dir){
             box(218,y+18,36,24,color,256);
@@ -425,7 +412,7 @@ static void draw_explorer(void) {
         label(285,y+39,1510,1,color,strrchr(it->path,'/')+1);
         char detail[64];
         if(!phone_active() && it->error)snprintf(detail,sizeof detail,"%s (%d)",error_name(it->error),it->error);
-        else if(here && e->mark)strcpy(detail,checked?"Убрать":"Добавить");
+        else if(!state.stock_browse && here && e->mark)strcpy(detail,checked?"Убрать":"Добавить");
         else if(it->dir || phone_active())strcpy(detail,it->dir?"Папка":"Файл");
         else format_bytes(detail,sizeof detail,it->size);
         label(1540,y+37,1790,0,color,detail);
@@ -455,7 +442,7 @@ static void draw_explorer(void) {
         label(116,997,1800,0,WHITE,state.keyboard?"Enter  Открыть   /   F9  Выбрать текущую папку   /   F5  Отмена":"X  Открыть   /   OPTIONS  Выбрать текущую папку   /   Треугольник  Отмена");
         return;
     }
-    label(116,913,1610,0,AQUA,e->message[0] ? e->message :
+    label(116,913,1610,0,AQUA,e->message[0] ? e->message : e->hint ? e->hint :
           e->count && !e->items[e->row].dir && !e->mark ? "Вправо  Отправить файл на телефон MTP   /   Влево + X  В копию" : state.keyboard ? "Enter  Открыть   /   Пробел  Отметить   /   Esc  Назад" :
           e->mark ? "X  Отметить   /   Вправо  Открыть папку" : "X  Открыть   /   Влево + X  Добавить или убрать");
     if(!strcmp(e->cwd,"/")){
@@ -656,7 +643,7 @@ static void draw_stock_preview(void){
 static void draw_categories(void) {
     static const char *names[CATEGORY_COUNT]={
         "Игры и приложения","Сохранённые данные","Снимки и видеоклипы","Настройки",
-        "Дополнения (DLC)","Трофеи","Базы приложений","Темы","Свои файлы и папки"
+        "Дополнения (DLC)","Трофеи","Базы приложений","Темы","Проводник (свои файлы)"
     };
     static const char *details[CATEGORY_COUNT]={
         "Игры, обновления и описания","Сохранения и их метаданные","Материалы галереи PS4",
@@ -754,20 +741,20 @@ static void draw_categories(void) {
     }
     label(116,242,1790,2,WHITE,review ? "Предпросмотр копии" : "Создать резервную копию");
     for(int i=0;i<CATEGORY_COUNT;i++){
-        int y=285+i*61;
+        int y=285+i*58;
         bool on=(state.mask&CATEGORY(i))!=0;
         bool missing=state.unavailable&CATEGORY(i);
         bool focus=state.category==i;
         if(on) count++;
         uint32_t ink=focus?INK:WHITE;
-        box(116,y,1040,57,focus?WHITE:0xff00133f,focus?252:125);
+        box(116,y,1040,54,focus?WHITE:0xff00133f,focus?252:125);
         box(146,y+17,30,30,ink,256);
         box(149,y+20,24,24,focus?WHITE:INK,256);
         if(on){
             line(152,y+32,158,y+38,2,focus?INK:AQUA);
             line(158,y+38,170,y+25,2,focus?INK:AQUA);
         }
-        label(209,y+43,856,1,ink,names[i]);
+        label(209,y+39,856,1,ink,names[i]);
         buf[0]=0;
         if(review && on){
             if(state.calculating && i>=state.category) snprintf(buf,sizeof buf,"...");
@@ -782,7 +769,7 @@ static void draw_categories(void) {
             }
         } else if(!review && i==EXTRA) snprintf(buf,sizeof buf,"Путей: %d",explorer.picked);
         else if(!review && filter_count(i)) snprintf(buf,sizeof buf,"Выбор: %d",filter_count(i));
-        label(858,y+41,1140,0,focus?INK:(missing && review?0xffffcf87:ICE),buf);
+        label(858,y+38,1140,0,focus?INK:(missing && review?0xffffcf87:ICE),buf);
     }
     box(1200,285,604,547,0xff00133f,160);
     label(1240,353,1780,1,WHITE,review?"Итого":"Состав копии");
@@ -793,16 +780,16 @@ static void draw_categories(void) {
         label(1240,491,1770,2,AQUA,state.calculating?"Подсчёт...":size);
     } else {
         label(1240,478,1770,0,AQUA,state.category<CATEGORY_COUNT?details[state.category]:"Проверить размер и доступность");
-        if(state.category<CATEGORY_COUNT) label(1240,520,1780,0,ICE,state.keyboard?"Enter  /  Открыть список":"X  /  Открыть список");
+        if(state.category<CATEGORY_COUNT) label(1240,520,1780,0,ICE,state.category==EXTRA?"X / Enter   Проводник":state.keyboard?"Enter   Открыть список":"X   Открыть список");
     }
     box(1240,561,520,1,ICE,85);
-    label(1240,616,1770,0,ICE,state.usb_backup?"USB — прямой экспорт":"Локальный диск");
+    label(1240,616,1770,0,ICE,state.usb_backup?"Прямой экспорт на USB":"Локальный диск");
     label(1240,669,1770,1,WHITE,state.backup_store[0]?state.backup_store:BACKUP_DIR);
     format_bytes(size,sizeof size,state.disk_free_bytes);
     snprintf(buf,sizeof buf,"Свободно: %s",review ? (state.review_space_unknown?"нет данных":size) : (state.disk_free_bytes?size:"нет данных"));
     label(1240,726,1770,0,ICE,buf);
     label(1240,786,1780,0,ICE,review?"Размер указан без запаса 1 ГБ":user_source());
-    if(!review)label(1240,818,1780,0,AQUA,state.keyboard?"F4   Импорт":"R1   Импорт");
+    if(!review)label(1240,818,1780,0,AQUA,state.keyboard?"F3   Проводник      F4   Импорт":"L1   Проводник      R1   Импорт");
     bool active=state.category==CATEGORY_COUNT;
     box(116,849,1040,64,active?WHITE:INK,active?254:210);
     const char *next=!review?"Далее":state.calculating?"Проверка...":
@@ -817,7 +804,61 @@ static void draw_categories(void) {
     label(116,997,1800,0,WHITE,state.calculating?"Идёт проверка выбранных данных":help);
 }
 
+static void draw_archive_browser(void){
+    const ArchiveBrowser *b=&archive_browser;
+    char text[1200],size[48];
+    label(116,226,1040,2,WHITE,"Содержимое копии");
+    label(1060,222,1800,0,AQUA,view.legacy?
+          "Только чтение    /    V2 без эталона SHA-256":
+          "Только чтение    /    V3 проверена по SHA-256");
+    snprintf(text,sizeof text,"%s  /  %s",restore.names[restore.slot],b->prefix);
+    label(116,277,1800,0,ICE,text);
+    if(b->detail){
+        const ViewFile *f=&view.rows[b->entries[b->cursor].first];
+        box(116,315,1688,510,0xff00133f,165);
+        label(168,396,1760,1,WHITE,strrchr(f->path,'/')?strrchr(f->path,'/')+1:f->path);
+        format_bytes(size,sizeof size,f->bytes);
+        snprintf(text,sizeof text,"%s    /    %llu байт",size,(unsigned long long)f->bytes);
+        label(168,476,1760,0,ICE,text);
+        label(168,578,1760,0,AQUA,"SHA-256 файла");
+        char digest[65];
+        for(int i=0;i<32;i++)snprintf(digest+i*2,3,"%02x",(unsigned)f->hash[i]);
+        label(168,710,1770,1,WHITE,digest+32);
+        digest[32]=0;
+        label(168,654,1770,1,WHITE,digest);
+    }else{
+        int start=b->cursor/9*9;
+        for(int i=start;i<b->count && i<start+9;i++){
+            const ArchiveEntry *e=&b->entries[i];
+            int y=305+(i-start)*58;
+            bool here=i==b->cursor;
+            uint32_t ink=here?INK:WHITE;
+            box(116,y,1688,54,here?WHITE:0xff00133f,here?250:125);
+            if(e->folder){
+                box(146,y+17,36,24,here?INK:AQUA,256);
+                box(146,y+12,16,6,here?INK:AQUA,256);
+                snprintf(text,sizeof text,"Файлов: %d",e->files);
+                label(1280,y+35,1510,0,here?INK:ICE,text);
+            }else{
+                box(152,y+12,24,30,ink,256);
+                box(156,y+16,16,22,here?WHITE:INK,256);
+            }
+            snprintf(text,sizeof text,"%.*s",(int)e->length,view.rows[e->first].path+strlen(b->prefix));
+            label(215,y+38,1260,1,ink,text);
+            format_bytes(size,sizeof size,e->bytes);
+            label(1530,y+35,1790,0,here?INK:ICE,size);
+        }
+    }
+    snprintf(text,sizeof text,"%d / %d",b->cursor+1,b->count);
+    label(1560,891,1800,0,ICE,text);
+    label(116,891,1510,0,ICE,"Запись и восстановление в этом режиме отключены.");
+    box(116,936,1688,1,ICE,112);
+    label(116,997,1800,0,WHITE,b->detail?"Круг / Esc   Назад":
+          "X / Enter   Папка или свойства файла     L1 / R1 или F3 / F4   Страницы     Круг / Esc   Назад");
+}
+
 static void draw_restore(void){
+    if(restore.page==R_BROWSE){draw_archive_browser();return;}
     Restore *r=&restore;
     char text[400];
     const char *help="Круг / Esc  Назад";
@@ -847,12 +888,13 @@ static void draw_restore(void){
             label(905,566,1795,0,ICE,"Сохраняется структура файлов.");
         }
         label(905,709,1795,0,WHITE,"Существующие файлы останутся на месте.");
-        label(905,767,1795,0,ICE,"Только V3. Установка игр не запускается.");
+        label(905,767,1795,0,ICE,"Восстановление только из V3, без установки игр.");
+        label(905,821,1795,0,AQUA,"Квадрат / F2   Просмотр без восстановления");
         if(r->slots){
             snprintf(text,sizeof text,"%d / %d",r->slot+1,r->slots);
             label(1525,225,1795,0,AQUA,text);
         }
-        help="Влево / Вправо  Источник     Вверх / Вниз  Копия     X / Enter  Открыть     Треугольник / F5  Обновить     Круг / Esc  Назад";
+        help="Влево / Вправо  Источник     X / Enter  Выбрать     Квадрат / F2  Просмотр     Треугольник / F5  Обновить     Круг / Esc  Назад";
     }else if(r->page==R_CHECK || r->page==R_WRITE){
         double ratio=state.bytes_total?(double)state.bytes_done/state.bytes_total:0;
         if(ratio>1)ratio=1;
@@ -917,14 +959,12 @@ static void compose(void) {
     memcpy(screen,backdrop,sizeof(screen));
     layers(143,102,AQUA);
     label(200,114,965,1,WHITE,"PS4 Custom Backup");
-    label(542,112,800,0,ICE,"01.40");
+    label(542,112,800,0,ICE,"01.41");
     if (state.active_user_name[0]) label(1020,112,1430,0,ICE,state.active_user_name);
     bool connected = state.usb_path[0] != 0;
     dot(1517,103,7,connected ? 0xff5dffd7 : 0xffffcd83);
     label(1540,112,1810,0,WHITE,connected ? "USB подключён" : "USB не найден");
     if(restore.page!=R_CLOSED){ box(116,153,1688,1,ICE,112);draw_restore();return; }
-    if (!explorer.open && !state.choosing) label(1440,235,1800,0,state.db_readable ? AQUA : ICE,state.db_readable ? "app.db: чтение есть" : "app.db: нет чтения");
-    if (!explorer.open && !state.choosing) label(1440,270,1800,0,state.system_readable ? AQUA : ICE,state.system_readable ? "/user: чтение есть" : "/user: нет доступа");
     box(116,153,1688,1,ICE,112);
     if(state.stock_preview){ draw_stock_preview(); return; }
     if(state.preview){ draw_preview(); return; }
@@ -966,8 +1006,10 @@ static void compose(void) {
         return;
     }
     if(state.choosing){ draw_categories(); return; }
-    label(114,245,1790,3,WHITE,"Резервное копирование");
+    label(114,231,1790,2,WHITE,"Резервное копирование");
     menu();
+    label(122,829,470,0,state.db_readable?AQUA:ICE,state.db_readable?"app.db: чтение есть":"app.db: нет чтения");
+    label(491,829,875,0,state.system_readable?AQUA:ICE,state.system_readable?"/user: чтение есть":"/user: нет доступа");
     panel();
     if(state.update_downloading){ footer(); return; }
     if(state.menu_index==UPDATE && !state.status[0]) label(116,915,1788,0,AQUA,state.update_confirm?"OPTIONS / F9 - установить    Круг / Esc - отменить":"Проверяем версию, совместимость и SHA-256 перед установкой.");
@@ -975,7 +1017,7 @@ static void compose(void) {
     else if (state.status[0]) label(116,915,1788,0,state.failed ? 0xffffd6a0 : AQUA,state.status);
     else if (!state.busy && state.menu_index == CREATE) {
         char summary[160];
-        snprintf(summary,sizeof summary,"Влево   Проводник     /     Добавлено путей: %d",explorer.picked);
+        snprintf(summary,sizeof summary,"В списке категорий   L1 / F3   Свои файлы     /     Добавлено путей: %d",explorer.picked);
         label(116,915,1788,0,AQUA,summary);
     }
     footer();

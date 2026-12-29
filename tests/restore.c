@@ -1,3 +1,5 @@
+#include "archive_browser.h"
+#include <orbis/Pad.h>
 #include "restore.h"
 #include "fs_utils.h"
 #include <assert.h>
@@ -38,10 +40,42 @@ static void confirm(void){
     assert(restore_review());
     R.page=R_CONFIRM;
 }
+static bool cancel_read(const char *msg,uint64_t done,uint64_t total){
+    (void)msg;(void)done;(void)total;return false;
+}
+static void check_browser(void){
+    ArchiveBrowser *b=&archive_browser;
+    assert(!archive_browser_open(cancel_read) && R.page==R_SLOTS && !R.failed);
+    assert(archive_browser_open(NULL) && R.page==R_BROWSE);
+    assert(!view.legacy && b->count==3 && b->entries[2].files==8);
+    archive_browser_key(ORBIS_PAD_BUTTON_UP);
+    archive_browser_key(ORBIS_PAD_BUTTON_CROSS);
+    assert(!strcmp(b->prefix,"user/") && b->count==3);
+    archive_browser_key(ORBIS_PAD_BUTTON_DOWN);
+    archive_browser_key(ORBIS_PAD_BUTTON_RIGHT);
+    assert(!strcmp(b->prefix,"user/av_contents/") && b->count==3);
+    archive_browser_key(ORBIS_PAD_BUTTON_R1);
+    archive_browser_key(ORBIS_PAD_BUTTON_CROSS);
+    assert(b->detail && b->cursor==2);
+    const ViewFile *f=&view.rows[b->entries[2].first];
+    assert(!strcmp(f->path,"user/av_contents/shot.png") && f->bytes==3 && f->hash[0]==0x11);
+    archive_browser_key(ORBIS_PAD_BUTTON_OPTIONS);
+    archive_browser_key(ORBIS_PAD_BUTTON_SQUARE);
+    assert(b->detail && !R.chosen && !R.written && !restore_apply(NULL));
+    archive_browser_key(ORBIS_PAD_BUTTON_CIRCLE);
+    archive_browser_key(ORBIS_PAD_BUTTON_LEFT);
+    assert(!b->detail && !strcmp(b->prefix,"user/") && b->cursor==1);
+    archive_browser_key(ORBIS_PAD_BUTTON_CIRCLE);
+    assert(!b->prefix[0] && b->cursor==2);
+    archive_browser_key(ORBIS_PAD_BUTTON_CIRCLE);
+    assert(R.page==R_SLOTS && !R.slot);
+}
 int main(void){
     restore_list(1,"");
     assert(R.slots==1 && !restore_plan(NULL));
     restore_list(0,"");
+    check_browser();
+    assert(!path_exists(OUT));
     assert(R.slots==1 && restore_plan(NULL) && R.count==9 && R.chosen==9);
     assert(!restore_apply(NULL));
     assert(!path_exists(OUT));
@@ -62,6 +96,7 @@ int main(void){
     put(OUT "/user/app/TITLE/app.pkg","raced");
     assert(!restore_apply(NULL) && get_file_size(OUT "/user/app/TITLE/app.pkg")==5);
     restore_list(2,"usb");
+    check_browser();
     R.target=R_USER;
     assert(restore_plan(NULL));
     confirm();
@@ -96,5 +131,14 @@ int main(void){
     assert(restore_plan(NULL));confirm();
     put("usb/PS4/EXPORT/BACKUP/" SLOT "/manifest.json","invalid");
     assert(!restore_apply(NULL) && !restore_plan(NULL));
+    restore_list(2,"usb");
+    assert(!archive_browser_open(NULL) && R.page==R_SLOTS && R.failed);
+    put("usb/PS4/EXPORT/BACKUP/" SLOT "/manifest.json",
+        "{\n  \"format\": \"PS4_NON_DESTRUCTIVE_BACKUP_V2\",\n  \"titles\": []\n}\n");
+    restore_list(2,"usb");
+    assert(archive_browser_open(NULL) && view.legacy && !restore_apply(NULL));
+    archive_browser_key(ORBIS_PAD_BUTTON_CIRCLE);
+    assert(!restore_plan(NULL));
+    puts("PASS: read-only local/USB browser, properties, navigation, cancellation, invalid manifest, V2");
     puts("PASS: restore V3 local/USB, selection, split join, protected roots, SHA, duplicate, conflict, symlink, cancellation, rollback, stale preview and disk space");
 }

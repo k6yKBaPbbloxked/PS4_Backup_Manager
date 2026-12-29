@@ -86,7 +86,7 @@ void browse(const char *path){
         log_msg("%s",E.message);return;
     }
     E.open=true;E.mark=false;E.row=E.count=0;E.incomplete=false;
-    strcpy(E.cwd,next);message("");
+    strcpy(E.cwd,next);message("");E.hint=NULL;
     int user_error=root?shortcuts():0;
     int fixed=E.count,read_error=0,blocked=0,skipped=0;
     while(d){
@@ -126,9 +126,9 @@ void browse(const char *path){
         snprintf(E.message,sizeof E.message,"Список неполный  /  Недоступно %d  /  Пропущено %d  /  Показано %d",blocked,skipped,E.count);
     }else if(root && user_error){
         snprintf(E.message,sizeof E.message,"/user  %s (%d)   /   Показаны доступные пути",error_name(user_error),user_error);
-    }else if(archive_path(next))message("Архив только для чтения. Вправо на файле для отправки MTP");
-    else if(root)message("Диск PS4   /   Каталог /user доступен");
-    else message("L1 / F3  Проверка записи   /   Влево + X  Отметить");
+    }else if(archive_path(next))E.hint="Архив только для чтения. Вправо на файле для отправки MTP";
+    else if(root)E.hint="Диск PS4   /   Каталог /user доступен";
+    else E.hint="L1 / F3  Проверка записи   /   Влево + X  Отметить";
     log_msg("Список %s  записей %d  открытие %d  чтение %d  пропущено %d  недоступно %d",
             next,E.count,open_error,read_error,skipped,blocked);
     if(root)log_msg("Проверка /user  код %d",user_error);
@@ -208,7 +208,7 @@ void browse_key(uint32_t key){
         Item *it=&E.items[E.row];
         if(it->error){snprintf(E.message,sizeof E.message,"Чтение  %s (%d)   /   R1  Обновить",error_name(it->error),it->error);return;}
         if(it->dir && !E.mark) browse(it->path);
-        else if(archive_path(it->path))message("Архив только для чтения. Вправо на файле для отправки MTP");
+        else if(archive_path(it->path))E.hint="Архив только для чтения. Вправо на файле для отправки MTP";
         else if(marked(it->path)){
             remove_tree(it->path);
             if(marked(it->path)) message("Уже входит в отмеченную папку");
